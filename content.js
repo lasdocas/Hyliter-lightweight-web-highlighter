@@ -8,15 +8,167 @@
   const DARK_COLORS  = ['#7A3C52', '#7A5638', '#6E5A20', '#556429', '#276B4E', '#2A5C74', '#5B4478'];
 
   const HL_CLASS = 'twh-highlight-mark';
+  const SIDEBAR_HOST_ID = 'hyliter-sidebar-host';
   const GAP = 8; // 面板与选区之间的间距，避免遮挡文本
 
-  // 面板操作按钮图标：改用 currentColor 描边的 SVG，不再用 📋/🗑️ 表情符号，
-  // 这样图标颜色能随浅色/深色主题切换，复制成功时也能直接把颜色变绿而不需要换图标
+  const ENABLED_KEY = 'hyliterEnabled';
+  const TEMP_ONLY_KEY = 'hyliterTempOnly';
+  const DATA_KEY = 'hyliterData';
+  const LAST_COLOR_KEY = 'hyliterLastColorIndex';
+  const LANG_KEY = (typeof HyliterI18n !== 'undefined' && HyliterI18n.LANG_KEY) || 'hyliterLanguage';
+  let currentLang = (typeof HyliterI18n !== 'undefined' && HyliterI18n.DEFAULT_LANG) || 'zh-CN';
+
+  function t(key, params) {
+    if (typeof HyliterI18n !== 'undefined' && typeof HyliterI18n.t === 'function') {
+      return HyliterI18n.t(currentLang, key, params);
+    }
+    return key;
+  }
+
+  /* ============ 笔记富文本安全处理（仅允许加粗/斜体/下划线/换行） ============ */
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function hasAllowedNoteTags(str) {
+    return /<\/?(b|strong|i|em|u|s|strike|del|ins|mark|br|div|p)(\s[^>]*)?>/i.test(String(str || ''));
+  }
+
+  function sanitizeNoteHtml(raw) {
+    const input = String(raw || '');
+    if (!input.trim()) return '';
+    if (!hasAllowedNoteTags(input)) {
+      return escapeHtml(input).replace(/\r?\n/g, '<br>');
+    }
+    const tpl = document.createElement('template');
+    tpl.innerHTML = input;
+
+    const serializeNode = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return escapeHtml(node.nodeValue).replace(/\r?\n/g, '<br>');
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const tag = node.tagName.toUpperCase();
+      if (tag === 'BR') return '<br>';
+      const inner = [...node.childNodes].map(serializeNode).join('');
+      if (tag === 'B' || tag === 'STRONG') return inner ? `<b>${inner}</b>` : '';
+      if (tag === 'I' || tag === 'EM') return inner ? `<i>${inner}</i>` : '';
+      if (tag === 'U') return inner ? `<u>${inner}</u>` : '';
+      if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') return inner ? `<s>${inner}</s>` : '';
+      if (tag === 'INS') return inner ? `<ins>${inner}</ins>` : '';
+      if (tag === 'MARK') return inner ? `<mark>${inner}</mark>` : '';
+      if (tag === 'DIV' || tag === 'P') {
+        if (!inner) return '<br>';
+        return inner.endsWith('<br>') ? inner : inner + '<br>';
+      }
+      return inner;
+    };
+
+    let out = [...tpl.content.childNodes].map(serializeNode).join('');
+    out = out.replace(/(<br>)+$/i, '');
+    return noteToPlainText(out).trim() ? out : '';
+  }
+
+  function noteToPlainText(note) {
+    const str = String(note || '');
+    if (!str) return '';
+    if (!hasAllowedNoteTags(str)) return str;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = str.replace(/<br\s*\/?>/gi, '\n');
+    return tpl.content.textContent || '';
+  }
+
+  function renderNoteIntoElement(el, note) {
+    el.innerHTML = sanitizeNoteHtml(note);
+  }
+
+  function getSelectionForEditable(editableEl) {
+    const root = editableEl.getRootNode();
+    if (root && root !== document && typeof root.getSelection === 'function') {
+      return root.getSelection();
+    }
+    return window.getSelection();
+  }
+
+  function findAncestorTag(node, stopEl, tagName) {
+    const upper = tagName.toUpperCase();
+    for (let cur = node; cur && cur !== stopEl; cur = cur.parentNode) {
+      if (cur.nodeType === Node.ELEMENT_NODE && cur.tagName === upper) return cur;
+    }
+    return null;
+  }
+
+  function isSelectionInsideTag(editableEl, tagName) {
+    const sel = getSelectionForEditable(editableEl);
+    if (!sel || !sel.rangeCount) return false;
+    const range = sel.getRangeAt(0);
+    if (!editableEl.contains(range.commonAncestorContainer)) return false;
+    return !!findAncestorTag(range.commonAncestorContainer, editableEl, tagName);
+  }
+
+  function toggleInlineTag(editableEl, tagName) {
+    editableEl.focus();
+    const sel = getSelectionForEditable(editableEl);
+    if (!sel || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    if (!editableEl.contains(range.commonAncestorContainer)) return;
+
+    const existing = findAncestorTag(range.commonAncestorContainer, editableEl, tagName);
+    if (existing) {
+      const parent = existing.parentNode;
+      if (!parent) return;
+      const firstChild = existing.firstChild;
+      const lastChild = existing.lastChild;
+      while (existing.firstChild) {
+        parent.insertBefore(existing.firstChild, existing);
+      }
+      existing.remove();
+      if (firstChild && lastChild) {
+        const nextRange = document.createRange();
+        nextRange.setStartBefore(firstChild);
+        nextRange.setEndAfter(lastChild);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+      return;
+    }
+
+    if (range.isCollapsed) return;
+    const wrapper = document.createElement(tagName);
+    const fragment = range.extractContents();
+    wrapper.appendChild(fragment);
+    range.insertNode(wrapper);
+    const nextRange = document.createRange();
+    nextRange.selectNodeContents(wrapper);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+  }
+
+
+  const CONTEXT_LEN = 32; // 持久化锚点前后上下文字符长度
+
+  const NOTE_ICON_SVG =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" ' +
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+    '<path d="M12 20h9"></path>' +
+    '<path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>';
+
+  const HOVER_NOTE_ICON_SVG =
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" ' +
+    'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
+    '<path d="M12 20h9"></path>' +
+    '<path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>';
+
   const COPY_ICON_SVG =
     '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" ' +
     'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
     '<rect x="8" y="8" width="12" height="12" rx="2"></rect>' +
     '<path d="M4 16V4a2 2 0 0 1 2-2h10"></path></svg>';
+
   const CLEAR_ICON_SVG =
     '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" ' +
     'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
@@ -26,13 +178,101 @@
     '<line x1="10" y1="11" x2="10" y2="17"></line>' +
     '<line x1="14" y1="11" x2="14" y2="17"></line></svg>';
 
-  let mode = 'light';     // 当前配色模式：每次弹出面板时，根据选区所在位置的背景色自动判断浅/深，不再支持手动切换
+  const UNMARK_ICON_SVG =
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" ' +
+    'stroke-width="2.5" stroke-linecap="round"><path d="M6 6L18 18M18 6L6 18"/></svg>';
+
+  const PIN_ICON_SVG =
+    '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" ' +
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+    '<path d="M12 17v5"></path>' +
+    '<path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>';
+
+  let mode = 'light';
   let panelEl = null;
-  let savedSelection = null; // 选区快照：跨 root 的选区拆成各文本节点内的 Range
+  let savedSelection = null;
   let panelRequest = 0;
   let unmarkRequest = 0;
+  const POPOVER_PIN_KEY = 'hyliterNotePopoverPin';
+  let notePopoverEl = null;
+  let notePopoverGroupId = null;
+  let notePopoverRequest = 0;
+  let notePopoverEditing = false;
+  let notePopoverPinState = { pinned: false, left: null, top: null };
+  let notePopoverDragCleanup = null;
   let floatingStyleSheet = null;
+  let lastColorIndex = 2; // 默认暖黄
   const floatingLifetimes = new WeakMap();
+
+  /* ============ 持久化数据状态 ============ */
+
+  let hyliterData = { version: 1, updatedAt: Date.now(), pages: {} };
+  let currentPageUrl = normalizePageUrl(location.href);
+  let storageWriteQueue = Promise.resolve();
+  let isWritingLocalStorage = false;
+
+  function normalizePageUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      u.hash = '';
+      return u.href;
+    } catch (e) {
+      return rawUrl;
+    }
+  }
+
+  function getPageRecord(url = currentPageUrl, createIfMissing = false) {
+    if (!hyliterData || !hyliterData.pages) {
+      hyliterData = { version: 1, updatedAt: Date.now(), pages: {} };
+    }
+    let page = hyliterData.pages[url];
+    if (!page && createIfMissing) {
+      page = {
+        url,
+        title: document.title || url,
+        updatedAt: Date.now(),
+        pageNote: '',
+        highlights: [],
+      };
+      hyliterData.pages[url] = page;
+    }
+    return page || null;
+  }
+
+  function findHighlightRecord(groupId, url = currentPageUrl) {
+    const page = getPageRecord(url, false);
+    if (!page || !Array.isArray(page.highlights)) return null;
+    return page.highlights.find((h) => h.id === groupId) || null;
+  }
+
+  function pruneEmptyPage(url = currentPageUrl) {
+    const page = getPageRecord(url, false);
+    if (!page) return;
+    const hasHighlights = Array.isArray(page.highlights) && page.highlights.length > 0;
+    const hasPageNote = !!(page.pageNote && page.pageNote.trim());
+    if (!hasHighlights && !hasPageNote) {
+      delete hyliterData.pages[url];
+    }
+  }
+
+  function persistData() {
+    hyliterData.updatedAt = Date.now();
+    const snapshot = JSON.parse(JSON.stringify(hyliterData));
+    storageWriteQueue = storageWriteQueue
+      .then(async () => {
+        isWritingLocalStorage = true;
+        await chrome.storage.local.set({ [DATA_KEY]: snapshot });
+      })
+      .catch(() => {
+        /* 忽略扩展上下文失效等瞬态错误 */
+      })
+      .finally(() => {
+        setTimeout(() => {
+          isWritingLocalStorage = false;
+        }, 50);
+      });
+    return storageWriteQueue;
+  }
 
   /* ============ Shadow DOM / composed tree ============ */
 
@@ -43,7 +283,16 @@
   // 保留每组高亮的实际节点和所属 root，宿主移除/移动后仍能撤销整组。
   const highlightGroups = new Map();
 
+  function isSidebarNode(node) {
+    if (!node) return false;
+    for (let cur = node; cur; cur = cur.parentNode || cur.host) {
+      if (cur.nodeType === Node.ELEMENT_NODE && cur.id === SIDEBAR_HOST_ID) return true;
+    }
+    return false;
+  }
+
   function shadowRootOf(host) {
+    if (!host || host.id === SIDEBAR_HOST_ID) return null;
     if (host.shadowRoot) return host.shadowRoot;
     try {
       return chrome.dom && chrome.dom.openOrClosedShadowRoot(host);
@@ -59,6 +308,7 @@
       knownRoots.add(root);
       bindRootEvents(root);
       root.querySelectorAll('*').forEach((el) => {
+        if (el.id === SIDEBAR_HOST_ID) return;
         if (el.localName === 'slot' && typeof el.assignedNodes === 'function') {
           el.assignedNodes().forEach((node) => assignedSlots.set(node, el));
         }
@@ -77,12 +327,10 @@
   function assignedSlotOf(node) {
     if (node.assignedSlot) return node.assignedSlot;
     const slot = assignedSlots.get(node);
-    // 保留脱离页面的 closed slot 映射，同时拒绝页面重新分配后失效的映射。
     return slot && slot.assignedNodes().includes(node) ? slot : null;
   }
 
   function composedParent(node) {
-    // closed root 内的 slot 不会经 assignedSlot 暴露，使用发现 root 时建立的映射。
     return assignedSlotOf(node) || node.parentElement ||
       (node.parentNode && node.parentNode.host) || node.host || null;
   }
@@ -104,10 +352,173 @@
   function isMarkableText(node) {
     if (!node.nodeValue) return false;
     for (let el = composedParent(node); el; el = composedParent(el)) {
-      if (el.nodeType === Node.ELEMENT_NODE &&
-          el.matches('.twh-panel, .twh-unmark-btn, script, style, textarea, input')) return false;
+      if (el.nodeType === Node.ELEMENT_NODE) {
+        if (el.id === SIDEBAR_HOST_ID) return false;
+        if (el.matches('.twh-panel, .twh-hover-bar, .twh-note-popover, script, style, noscript, textarea, input')) return false;
+      }
     }
     return true;
+  }
+
+  // 遍历整棵 composed tree，收集可标记文本节点及其全局字符偏移，供持久化锚点计算与恢复使用
+  function collectComposedText() {
+    const visited = new WeakSet();
+    const entries = [];
+    const chunks = [];
+    let position = 0;
+
+    function visit(node) {
+      if (!node || visited.has(node)) return;
+      if (node.nodeType === Node.ELEMENT_NODE && node.id === SIDEBAR_HOST_ID) return;
+      visited.add(node);
+
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (isMarkableText(node)) {
+          const start = position;
+          const val = node.nodeValue;
+          position += val.length;
+          entries.push({ node, start, end: position });
+          chunks.push(val);
+        }
+        return;
+      }
+
+      const shadow = node.nodeType === Node.ELEMENT_NODE && shadowRootOf(node);
+      if (shadow) {
+        visit(shadow);
+      } else {
+        const assigned = node.nodeType === Node.ELEMENT_NODE && node.localName === 'slot' &&
+          typeof node.assignedNodes === 'function' ? node.assignedNodes() : [];
+        [...(assigned.length ? assigned : node.childNodes)].forEach(visit);
+      }
+    }
+
+    visit(document);
+    return { entries, fullText: chunks.join('') };
+  }
+
+  function buildAnchorFromRanges(ranges) {
+    const { entries, fullText } = collectComposedText();
+    const nodeMap = new Map(entries.map((item) => [item.node, item]));
+    let minStart = Infinity;
+    let maxEnd = -1;
+
+    ranges.forEach((range) => {
+      const entry = nodeMap.get(range.startContainer);
+      if (!entry) return;
+      const s = entry.start + range.startOffset;
+      const e = entry.start + range.endOffset;
+      if (s < minStart) minStart = s;
+      if (e > maxEnd) maxEnd = e;
+    });
+
+    if (minStart === Infinity || maxEnd <= minStart) {
+      const fallbackText = ranges.map((r) => r.toString()).join('');
+      return {
+        text: fallbackText,
+        prefix: '',
+        suffix: '',
+        textStart: -1,
+        textEnd: -1,
+      };
+    }
+
+    return {
+      text: fullText.slice(minStart, maxEnd),
+      prefix: fullText.slice(Math.max(0, minStart - CONTEXT_LEN), minStart),
+      suffix: fullText.slice(maxEnd, Math.min(fullText.length, maxEnd + CONTEXT_LEN)),
+      textStart: minStart,
+      textEnd: maxEnd,
+    };
+  }
+
+  function commonSuffixLen(a, b) {
+    let i = a.length - 1;
+    let j = b.length - 1;
+    let count = 0;
+    while (i >= 0 && j >= 0 && a[i] === b[j]) {
+      count += 1;
+      i -= 1;
+      j -= 1;
+    }
+    return count;
+  }
+
+  function commonPrefixLen(a, b) {
+    const len = Math.min(a.length, b.length);
+    let count = 0;
+    while (count < len && a[count] === b[count]) count += 1;
+    return count;
+  }
+
+  function locateAnchorInComposedText(record, fullText) {
+    const text = record.text;
+    if (!text) return null;
+
+    // 1. 优先尝试精确偏移匹配
+    if (
+      typeof record.textStart === 'number' &&
+      record.textStart >= 0 &&
+      record.textEnd > record.textStart &&
+      fullText.slice(record.textStart, record.textEnd) === text
+    ) {
+      return { start: record.textStart, end: record.textEnd };
+    }
+
+    // 2. 在全文中查找所有候选出现位置，按前后文相似度与偏移距离综合打分
+    const candidates = [];
+    let from = 0;
+    while (from <= fullText.length - text.length) {
+      const idx = fullText.indexOf(text, from);
+      if (idx === -1) break;
+      candidates.push(idx);
+      from = idx + 1;
+    }
+    if (!candidates.length) return null;
+    if (candidates.length === 1) {
+      return { start: candidates[0], end: candidates[0] + text.length };
+    }
+
+    const prefix = record.prefix || '';
+    const suffix = record.suffix || '';
+    let bestIdx = candidates[0];
+    let bestScore = -Infinity;
+
+    candidates.forEach((idx) => {
+      const preActual = fullText.slice(Math.max(0, idx - CONTEXT_LEN), idx);
+      const sufActual = fullText.slice(idx + text.length, idx + text.length + CONTEXT_LEN);
+      const preScore = prefix ? commonSuffixLen(preActual, prefix) * 3 : 0;
+      const sufScore = suffix ? commonPrefixLen(sufActual, suffix) * 3 : 0;
+      const distPenalty =
+        typeof record.textStart === 'number' && record.textStart >= 0
+          ? Math.min(50, Math.abs(idx - record.textStart) / 200)
+          : 0;
+      const score = preScore + sufScore - distPenalty;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = idx;
+      }
+    });
+
+    return { start: bestIdx, end: bestIdx + text.length };
+  }
+
+  function rangesFromOffsets(entries, start, end) {
+    const ranges = [];
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry.end <= start) continue;
+      if (entry.start >= end) break;
+      const s = Math.max(0, start - entry.start);
+      const e = Math.min(entry.node.length, end - entry.start);
+      if (s < e) {
+        const range = document.createRange();
+        range.setStart(entry.node, s);
+        range.setEnd(entry.node, e);
+        ranges.push(range);
+      }
+    }
+    return ranges;
   }
 
   // Range 不能跨树。按实际显示的 composed tree（含 slot）给文本和边界编号，
@@ -119,6 +530,7 @@
     let position = 0;
     function visit(node) {
       if (visited.has(node)) return;
+      if (node.nodeType === Node.ELEMENT_NODE && node.id === SIDEBAR_HOST_ID) return;
       visited.add(node);
       const start = position;
       if (node.nodeType === Node.TEXT_NODE) {
@@ -169,7 +581,6 @@
         start: Math.max(0, interval.start - box.start),
         end: Math.min(node.length, interval.end - box.start),
       })).filter((part) => part.start < part.end).sort((a, b) => a.start - b.start);
-      // 合并重叠部分，避免重复包裹同一个文本片段。
       const merged = [];
       parts.forEach((part) => {
         const last = merged[merged.length - 1];
@@ -189,7 +600,6 @@
   function captureSelection() {
     const roots = discoverRoots();
     const selection = window.getSelection();
-    // Chromium 的跨树选区可能 isCollapsed === true，必须以 composed ranges 为准。
     if (!selection) return null;
     let ranges;
     if (typeof selection.getComposedRanges === 'function') {
@@ -199,7 +609,6 @@
       if (!composedRanges.length) return null;
       ranges = splitComposedRanges(composedRanges);
     } else {
-      // 旧浏览器只接受边界确实位于同一个 root 内的选区，拒绝宿主重映射的范围。
       if (selection.isCollapsed || !selection.anchorNode || !selection.focusNode ||
           selection.anchorNode.getRootNode() !== selection.focusNode.getRootNode()) return null;
       const localRanges = [];
@@ -232,47 +641,26 @@
     });
   }
 
-  let enabled = true; // 插件开启/暂停状态，来自工具栏图标点击，跨标签页同步
-  const ENABLED_KEY = 'hyliterEnabled';
+  let enabled = true;
+  let tempOnly = false;
 
-  chrome.storage.local.get({ [ENABLED_KEY]: true }, (res) => {
-    enabled = res[ENABLED_KEY];
-    if (!enabled) {
-      hidePanel();
-      hideUnmarkButton();
-    }
-  });
+  let clearConfirmTimer = null;
+  const CLEAR_CONFIRM_TIMEOUT = 2500;
 
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !changes[ENABLED_KEY]) return;
-    enabled = changes[ENABLED_KEY].newValue;
-    if (!enabled) {
-      // 插件被暂停：立刻收起当前正在展示的面板/取消按钮，
-      // 但已存在的高亮标记保留在页面上，不做改动
-      hidePanel();
-      hideUnmarkButton();
-    }
-  });
-
-  let clearConfirmTimer = null; // “清除”按钮二次确认的等待计时器
-  const CLEAR_CONFIRM_TIMEOUT = 2500; // 首次点击后，等待第二次点击的时间窗口（毫秒）
-
-  let hoveredMark = null; // 当前显示取消按钮所对应的高亮 span
-  let unmarkBtn = null;   // 悬浮取消按钮
+  let hoveredMark = null;
+  let hoverBar = null;
   let unmarkHideTimer = null;
-  let switchCandidateMark = null;  // 鼠标当前停留的“另一条”高亮，尚未确认是否真的要切换过去
-  let switchCandidateTimer = null; // 确认切换前的缓冲，避免路过时误切换
+  let switchCandidateMark = null;
+  let switchCandidateTimer = null;
   let lastMouseX = -1;
   let lastMouseY = -1;
 
-  // “安全区域”相关参数：见下方 currentSafeZone() 说明
-  const UNMARK_ZONE_MARGIN = 10;   // 安全区域向外扩展的缓冲（px），吞掉按钮与高亮之间的空隙
-  const UNMARK_HIDE_DELAY = 250;   // 鼠标真正离开安全区域后，延迟这么久再隐藏（毫秒），留出反应时间
-  const UNMARK_SWITCH_DELAY = 220; // 鼠标停留在另一条高亮上多久，才确认要把按钮切换过去
+  const UNMARK_ZONE_MARGIN = 10;
+  const UNMARK_HIDE_DELAY = 250;
+  const UNMARK_SWITCH_DELAY = 220;
 
   /* ============ 自动判断浅色 / 深色模式 ============ */
 
-  // 解析 getComputedStyle 返回的 rgb()/rgba() 字符串
   function parseRgb(str) {
     const m = str && str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+))?\)/);
     if (!m) return null;
@@ -284,22 +672,18 @@
     };
   }
 
-  // YIQ 感知亮度公式，返回 0（最暗）~255（最亮）
   function brightnessOf(rgb) {
     return (rgb.r * 299 + rgb.g * 587 + rgb.b * 114) / 1000;
   }
 
-  // 从选区所在节点开始向上找第一个不透明的背景色；
-  // 这样即便页面整体是浅色但选区正好落在深色卡片/代码块里，也能就近判断，而不是只看整站背景
   function findBackgroundColor(node) {
-    let el = node.nodeType === Node.ELEMENT_NODE ? node : composedParent(node);
+    let el = node && node.nodeType === Node.ELEMENT_NODE ? node : (node ? composedParent(node) : document.body);
     while (el && el.nodeType === Node.ELEMENT_NODE) {
       const rgb = parseRgb(getComputedStyle(el).backgroundColor);
       if (rgb && rgb.a > 0) return rgb;
       el = composedParent(el);
     }
-    // 透明背景时使用宿主继承的 color-scheme；normal 则采用浏览器默认白色画布。
-    const origin = node.nodeType === Node.ELEMENT_NODE ? node : composedParent(node);
+    const origin = node && node.nodeType === Node.ELEMENT_NODE ? node : (node ? composedParent(node) : document.documentElement);
     const scheme = origin && getComputedStyle(origin).colorScheme;
     if (scheme && scheme.split(/\s+/).includes('dark') &&
         (!scheme.split(/\s+/).includes('light') || matchMedia('(prefers-color-scheme: dark)').matches)) {
@@ -310,6 +694,11 @@
 
   function detectModeForRange(range) {
     const rgb = findBackgroundColor(range.commonAncestorContainer);
+    return brightnessOf(rgb) < 128 ? 'dark' : 'light';
+  }
+
+  function detectPageTheme() {
+    const rgb = findBackgroundColor(document.body || document.documentElement);
     return brightnessOf(rgb) < 128 ? 'dark' : 'light';
   }
 
@@ -326,14 +715,10 @@
     for (let node = source; node; node = composedParent(node)) {
       if (isOpenFloatingOwner(node)) ancestors.push(node);
     }
-    // 留在宿主弹窗内部：点击面板不应被 auto popover 当成点击外部，
-    // modal dialog 的 inert 规则也要求交互元素属于该 dialog 的子树。
     const owner = ancestors[0];
     const container = owner ? (shadowRootOf(owner) || owner) : document.body;
     const root = container.getRootNode();
     if (root !== document) {
-      // document 中的 content.css 无法穿透 closed ShadowRoot。复用扩展自己的
-      // 样式表，并通过 adoptedStyleSheets 应用，避免复制两套面板样式。
       if (!floatingStyleSheet) {
         floatingStyleSheet = fetch(chrome.runtime.getURL('content.css')).then(async (response) => {
           if (!response.ok) throw new Error('Cannot load Hyliter floating styles');
@@ -365,7 +750,7 @@
     });
     if (typeof el.showPopover === 'function') {
       el.setAttribute('popover', 'manual');
-      el.showPopover(); // 后进入 Top Layer，显示在已打开的宿主弹窗之上。
+      el.showPopover();
     }
   }
 
@@ -408,7 +793,6 @@
     if (panelEl) removeFloatingElement(panelEl);
     panelEl = document.createElement('div');
     panelEl.className = 'twh-panel';
-    // 阻止在面板内点击时清空页面选区 / 触发“点击外部关闭”逻辑
     panelEl.addEventListener('mousedown', (e) => e.preventDefault());
   }
 
@@ -416,19 +800,17 @@
     panelEl.classList.toggle('twh-theme-light', mode === 'light');
     panelEl.classList.toggle('twh-theme-dark', mode === 'dark');
 
-    // 色块不再只展示"当前模式"下的单一颜色，而是浅/深两版对角分割同时展示，
-    // 这样无论面板处于哪个模式，用户都能一眼看到这个色相在浅色页面和深色页面下分别长什么样。
-    // 实际点击时仍按当前 mode 生效——mode 只决定"套用哪一半"，不影响色块的展示方式。
     panelEl.innerHTML = `
       <div class="twh-arrow"></div>
       <div class="twh-row twh-row-swatches">
         ${LIGHT_COLORS.map((lc, i) => {
           const dc = DARK_COLORS[i];
-          return `<button class="twh-swatch" data-action="mark" data-color-light="${lc}" data-color-dark="${dc}" style="background: linear-gradient(135deg, ${lc} 50%, ${dc} 50%); background-clip: padding-box; -webkit-background-clip: padding-box;"></button>`;
+          return `<button class="twh-swatch" data-action="mark" data-color-index="${i}" data-color-light="${lc}" data-color-dark="${dc}" style="background: linear-gradient(135deg, ${lc} 50%, ${dc} 50%); background-clip: padding-box; -webkit-background-clip: padding-box;" title="${t('shortcutTip', { n: i + 1 })}"></button>`;
         }).join('')}
         <div class="twh-actions-group">
-          <button class="twh-btn" data-action="copy">${COPY_ICON_SVG}</button>
-          <button class="twh-btn" data-action="clear" data-confirm="0">${CLEAR_ICON_SVG}</button>
+          ${tempOnly ? '' : `<button class="twh-btn" data-action="note" title="${t('panelNoteTip')}">${NOTE_ICON_SVG}</button>`}
+          <button class="twh-btn" data-action="copy" title="${t('panelCopyTip')}">${COPY_ICON_SVG}</button>
+          <button class="twh-btn" data-action="clear" data-confirm="0" title="${t('panelClearTip')}">${CLEAR_ICON_SVG}</button>
         </div>
       </div>
     `;
@@ -445,24 +827,35 @@
       copySelection();
     } else if (action === 'clear') {
       handleClearClick(e.currentTarget);
+    } else if (action === 'note') {
+      if (tempOnly) return;
+      if (savedSelection) {
+        const idx = Math.max(0, Math.min(LIGHT_COLORS.length - 1, lastColorIndex));
+        const groupId = highlightSelection(savedSelection, LIGHT_COLORS[idx], DARK_COLORS[idx]);
+        hidePanel();
+        clearSelection();
+        if (groupId) {
+          const selector = '.' + HL_CLASS + '[data-twh-group="' + CSS.escape(groupId) + '"]';
+          const firstMark = queryAllRoots(selector)[0];
+          const record = findHighlightRecord(groupId);
+          if (firstMark && record) {
+            showNotePopover(firstMark, record, { editing: true });
+          }
+        }
+      }
     } else if (action === 'mark') {
       const ds = e.currentTarget.dataset;
-      // 背景用当前模式对应的那一版颜色，文字色用同一色相的另一版——
-      // 二者本就是深浅配对，浅底配深字/深底配浅字，对比度天然有保障，
-      // 不必再退回黑/白这种和色块本身脱节的通用色
+      const idx = Number(ds.colorIndex);
+      if (!Number.isNaN(idx)) {
+        lastColorIndex = idx;
+        chrome.storage.local.set({ [LAST_COLOR_KEY]: idx }).catch(() => {});
+      }
       if (savedSelection) highlightSelection(savedSelection, ds.colorLight, ds.colorDark);
       hidePanel();
       clearSelection();
     }
   }
 
-  // 呼吸灯/弹跳反馈改用 Web Animations API（element.animate()）直接在 JS 里驱动，
-  // 不再依赖 CSS 的 animation 属性 + @keyframes。
-  // 原因：部分宿主页面（如 claude.ai）自身的样式表用了 CSS Cascade Layers（@layer），
-  // 而我们注入的 content.css 是"未分层"样式——按规范，!important 声明在层叠层里的
-  // 优先级顺序是反过来的：写在某个具名 @layer 里的 !important 一定赢未分层的 !important，
-  // 跟选择器优先级、写在谁后面完全无关。所以无论怎么加 !important 或提高 .twh-btn-confirm
-  // 的选择器优先级都无法保证赢，只有换成不经过 CSS animation 解析路径的 WAAPI 才能彻底避开这个坑。
   function pulseConfirm(btn) {
     if (btn._twhPulseAnim) btn._twhPulseAnim.cancel();
     btn._twhPulseAnim = btn.animate(
@@ -520,7 +913,6 @@
     const pw = panelEl.offsetWidth;
     const ph = panelEl.offsetHeight;
 
-    // 优先放在选区下方；空间不够则放到选区上方
     let placement = 'below';
     let top = rect.bottom + GAP;
     if (top + ph > window.innerHeight) {
@@ -543,21 +935,20 @@
     const arrow = panelEl.querySelector('.twh-arrow');
     if (!arrow) return;
 
-    const HALF = 6;   // 三角形宽度的一半（左右各 6px 边框画出三角形）
-    const MARGIN = 14; // 箭头距面板左右边缘的最小间距，避免贴在圆角上
+    const HALF = 6;
+    const MARGIN = 14;
 
     let center = selectionRect.left + selectionRect.width / 2 - panelLeft;
     center = Math.max(MARGIN, Math.min(center, panelWidth - MARGIN));
 
     arrow.style.left = `${center - HALF}px`;
-    // 面板在选区下方 -> 箭头贴面板顶部朝上指向选区；反之贴底部朝下
     arrow.classList.toggle('twh-arrow-up', placement === 'below');
     arrow.classList.toggle('twh-arrow-down', placement === 'above');
   }
 
   /* ============ 复制 ============ */
 
-  const COPY_ANIM_DURATION = 700; // 复制成功后，按钮动画+图标复原前的展示时长（毫秒）
+  const COPY_ANIM_DURATION = 700;
 
   function copySelection() {
     if (!savedSelection) return;
@@ -588,8 +979,6 @@
     cb && cb();
   }
 
-  // 不再用气泡提示"已复制"，也不再把图标换成 ✅ 表情——
-  // 复制图标保持不变，只是底色短暂变为绿色（与"清除"按钮确认态的红色相呼应）并轻微弹一下
   function playCopyAnimation(btn) {
     if (!btn) return;
     btn.classList.add('twh-btn-copied');
@@ -603,30 +992,30 @@
       { duration: 350, easing: 'ease' }
     );
     setTimeout(() => {
-      if (!btn.isConnected) return; // 面板可能已经在动画播完前被关闭
+      if (!btn.isConnected) return;
       btn.classList.remove('twh-btn-copied');
     }, COPY_ANIM_DURATION);
   }
 
-  /* ============ 高亮标记的添加 ============ */
+  /* ============ 高亮标记的添加与持久化 ============ */
 
   let groupSeq = 0;
   function makeGroupId() {
-    // 同一次高亮操作（哪怕跨越多个文本节点/多层元素、被拆成好几个 span）
-    // 共用同一个分组 id，方便之后整体撤销
     groupSeq += 1;
     return 'g' + Date.now().toString(36) + groupSeq.toString(36);
   }
 
-  let highlightHistory = []; // 按创建顺序记录当前页面上仍存在的高亮分组 id，供 Ctrl/Cmd+Z 撤销使用
+  let highlightHistory = [];
 
-  function highlightSelection(snapshot, lightColor, darkColor) {
-    const groupId = makeGroupId();
-    // 先冻结边界再从后向前修改，splitText 不会破坏后续片段的偏移。
-    const parts = snapshot.ranges.map((range) => ({
-      node: range.startContainer, start: range.startOffset, end: range.endOffset,
-      mode: detectModeForRange(range),
+  function applyRangesHighlight(ranges, lightColor, darkColor, groupId, forcedMode = null, hasNote = false) {
+    const parts = ranges.map((range) => ({
+      node: range.startContainer,
+      start: range.startOffset,
+      end: range.endOffset,
+      mode: forcedMode || detectModeForRange(range),
     }));
+    let primaryMode = parts[0] ? parts[0].mode : 'light';
+
     parts.reverse().forEach(({ node, start, end, mode: usedMode }) => {
       if (!node.isConnected || node.nodeType !== Node.TEXT_NODE || start >= end || end > node.length ||
           !node.nodeValue.slice(start, end).trim()) return;
@@ -639,7 +1028,7 @@
       const tail = end < target.nodeValue.length ? target.splitText(end) : null;
       if (start > 0) target = target.splitText(start);
 
-      const span = wrapWithHighlight(target, bgColor, fgColor, groupId, usedMode);
+      const span = wrapWithHighlight(target, bgColor, fgColor, groupId, usedMode, hasNote);
       if (manualSlot) {
         const replacements = [...(start > 0 ? [node] : []), span, ...(tail ? [tail] : [])];
         manualSlot.assign(...assigned.flatMap((item) => item === node ? replacements : [item]));
@@ -647,25 +1036,54 @@
       }
     });
 
-    if (highlightGroups.has(groupId)) highlightHistory.push(groupId);
+    return primaryMode;
   }
 
-  function wrapWithHighlight(textNode, bgColor, fgColor, groupId, usedMode) {
+  function highlightSelection(snapshot, lightColor, darkColor) {
+    const anchor = buildAnchorFromRanges(snapshot.ranges);
+    const groupId = makeGroupId();
+    const usedMode = applyRangesHighlight(snapshot.ranges, lightColor, darkColor, groupId, null, false);
+
+    if (highlightGroups.has(groupId)) {
+      highlightHistory.push(groupId);
+      if (!tempOnly) {
+        const page = getPageRecord(currentPageUrl, true);
+        page.title = document.title || page.title || currentPageUrl;
+        page.updatedAt = Date.now();
+        page.highlights.push({
+          id: groupId,
+          text: anchor.text || snapshot.text,
+          prefix: anchor.prefix,
+          suffix: anchor.suffix,
+          textStart: anchor.textStart,
+          textEnd: anchor.textEnd,
+          lightColor,
+          darkColor,
+          mode: usedMode,
+          note: '',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+        persistData();
+        refreshSidebarUI();
+      }
+      return groupId;
+    }
+    return null;
+  }
+
+  function wrapWithHighlight(textNode, bgColor, fgColor, groupId, usedMode, hasNote) {
     const span = document.createElement('span');
     span.className = HL_CLASS;
     span.style.backgroundColor = bgColor;
-    // 文字色固定用配色对里的另一版，不再依赖页面原本的文字颜色——
-    // 选区里混了链接、代码等自带颜色的元素时，也不会因为撞色导致看不清
     span.style.color = fgColor;
-    // document 的样式表不能穿过 Shadow DOM，必要的标记样式直接作用于节点。
     span.style.borderRadius = '2px';
     span.style.boxDecorationBreak = 'clone';
     span.style.webkitBoxDecorationBreak = 'clone';
     span.style.cursor = 'pointer';
     span.dataset.twhGroup = groupId;
-    // 记录这条高亮是在浅色还是深色模式下创建的，供之后悬浮时的"取消"按钮据此换肤，
-    // 而不是跟随用户当下面板碰巧切换到的模式
     span.dataset.twhMode = usedMode === 'dark' ? 'dark' : 'light';
+    if (hasNote) span.dataset.twhHasNote = '1';
     textNode.parentNode.insertBefore(span, textNode);
     span.appendChild(textNode);
     const root = span.getRootNode();
@@ -677,7 +1095,25 @@
     return span;
   }
 
-  function clearAllHighlights() {
+  function updateGroupVisuals(groupId, { lightColor, darkColor, hasNote } = {}) {
+    const selector = '.' + HL_CLASS + '[data-twh-group="' + CSS.escape(groupId) + '"]';
+    const marks = new Set(queryAllRoots(selector));
+    highlightGroups.get(groupId)?.forEach((spans) => spans.forEach((s) => marks.add(s)));
+
+    marks.forEach((span) => {
+      if (lightColor && darkColor) {
+        const usedMode = span.dataset.twhMode === 'dark' ? 'dark' : 'light';
+        span.style.backgroundColor = usedMode === 'light' ? lightColor : darkColor;
+        span.style.color = usedMode === 'light' ? darkColor : lightColor;
+      }
+      if (typeof hasNote === 'boolean') {
+        if (hasNote) span.dataset.twhHasNote = '1';
+        else delete span.dataset.twhHasNote;
+      }
+    });
+  }
+
+  function clearDomHighlightsOnly() {
     const marks = new Set(queryAllRoots('.' + HL_CLASS));
     highlightGroups.forEach((roots) => {
       roots.forEach((spans) => spans.forEach((span) => marks.add(span)));
@@ -685,7 +1121,21 @@
     unwrapHighlights(marks);
     highlightGroups.clear();
     highlightHistory = [];
-    hideUnmarkButton();
+    hideHoverBar();
+    hideNotePopover();
+  }
+
+  function clearAllHighlights() {
+    clearDomHighlightsOnly();
+    if (tempOnly) return;
+    const page = getPageRecord(currentPageUrl, false);
+    if (page) {
+      page.highlights = [];
+      page.updatedAt = Date.now();
+      pruneEmptyPage(currentPageUrl);
+      persistData();
+    }
+    refreshSidebarUI();
   }
 
   function unwrapHighlights(marks) {
@@ -704,19 +1154,70 @@
       }
       parents.add(parent);
     });
-    // 同级多个标记全部拆完后再 normalize，避免在循环中改变其余节点。
     parents.forEach((parent) => {
-      // 手动 slot 分配依赖具体 Text 节点身份，normalize 可能合并未分配的相邻文本。
       if (shadowRootOf(parent)?.slotAssignment !== 'manual') parent.normalize();
     });
   }
 
-  /* ============ 悬浮取消单条高亮 ============ */
-  // 整体思路：不再单纯依赖 mouseover/mouseout 的 target/relatedTarget 来判断“鼠标去哪了”——
-  // 按钮和高亮文本之间总有几像素的空隙，路径上也可能蹭到旁边另一条高亮，这些都不属于
-  // 任何一方监听的元素，靠 relatedTarget 链式判断很容易漏判，导致按钮过早消失或被误切换。
-  // 改为持续跟踪鼠标坐标，用“当前高亮 + 取消按钮”的外接矩形（并扩展一点缓冲）作为一个
-  // 整体的安全区域：只要坐标还落在这个区域里，不管具体经过哪个元素，都不隐藏也不切换。
+  /* ============ 页面加载与同步恢复高亮 ============ */
+
+  function restorePageHighlights({ resetExisting = false } = {}) {
+    if (tempOnly) {
+      updateFabVisibility();
+      return 0;
+    }
+    if (resetExisting) {
+      clearDomHighlightsOnly();
+    }
+    const page = getPageRecord(currentPageUrl, false);
+    if (!page || !Array.isArray(page.highlights) || !page.highlights.length) {
+      refreshSidebarUI();
+      return 0;
+    }
+
+    let restoredCount = 0;
+    page.highlights.forEach((record) => {
+      if (!record || !record.id || !record.text) return;
+      if (highlightGroups.has(record.id)) {
+        // 已存在于 DOM 中，仅同步颜色与笔记下划线状态
+        updateGroupVisuals(record.id, {
+          lightColor: record.lightColor,
+          darkColor: record.darkColor,
+          hasNote: !!(record.note && record.note.trim()),
+        });
+        return;
+      }
+      // 每次包裹可能拆分文本节点，因此在未命中已有组时重新采集当前文本偏移
+      const { entries, fullText } = collectComposedText();
+      const loc = locateAnchorInComposedText(record, fullText);
+      if (!loc) return;
+      const ranges = rangesFromOffsets(entries, loc.start, loc.end);
+      if (!ranges.length) return;
+      applyRangesHighlight(
+        ranges,
+        record.lightColor || LIGHT_COLORS[2],
+        record.darkColor || DARK_COLORS[2],
+        record.id,
+        record.mode || null,
+        !!(record.note && record.note.trim())
+      );
+      if (highlightGroups.has(record.id)) {
+        restoredCount += 1;
+      }
+    });
+
+    refreshSidebarUI();
+    return restoredCount;
+  }
+
+  function scheduleInitialRestore() {
+    restorePageHighlights({ resetExisting: false });
+    // 兼容异步渲染的 SPA 页面：短时间补扫两次未命中的高亮
+    setTimeout(() => restorePageHighlights({ resetExisting: false }), 800);
+    setTimeout(() => restorePageHighlights({ resetExisting: false }), 2200);
+  }
+
+  /* ============ 悬浮操作条（笔记 + 取消单条高亮） ============ */
 
   function firstRectOf(mark) {
     const rects = mark.getClientRects();
@@ -727,8 +1228,8 @@
     if (!hoveredMark) return null;
     const mr = firstRectOf(hoveredMark);
     let left = mr.left, right = mr.right, top = mr.top, bottom = mr.bottom;
-    if (unmarkBtn) {
-      const br = unmarkBtn.getBoundingClientRect();
+    if (hoverBar) {
+      const br = hoverBar.getBoundingClientRect();
       left = Math.min(left, br.left);
       right = Math.max(right, br.right);
       top = Math.min(top, br.top);
@@ -753,9 +1254,8 @@
     if (!mark) return;
 
     if (!hoveredMark) {
-      // 当前没有按钮在显示，直接显示
       hoveredMark = mark;
-      showUnmarkButton(mark);
+      showHoverBar(mark);
       return;
     }
 
@@ -764,28 +1264,23 @@
       return;
     }
 
-    // 碰到的是另一条高亮：如果这个坐标其实还落在当前按钮的安全区域内
-    // （两行高亮离得近时很常见），就当作只是路过，不切换
     if (pointInZone(lastMouseX, lastMouseY, currentSafeZone())) return;
 
-    // 确实移到了别的高亮上，缓冲一下确认不是路过，再真正切换过去
     if (switchCandidateMark !== mark) {
       switchCandidateMark = mark;
       clearTimeout(switchCandidateTimer);
       switchCandidateTimer = setTimeout(() => {
         if (switchCandidateMark === mark) {
           hoveredMark = mark;
-          showUnmarkButton(mark);
+          showHoverBar(mark);
         }
       }, UNMARK_SWITCH_DELAY);
     }
   }
 
-  // 鼠标移出整个页面（比如移到地址栏、切到别的窗口）时不会再有 mousemove 事件，
-  // 靠 mousemove 的安全区域判断兜不住，这里单独兜底隐藏
   function onDocMouseOut(e) {
     if (!e.relatedTarget && !e.toElement) {
-      scheduleHideUnmarkButton();
+      scheduleHideHoverBar();
     }
   }
 
@@ -797,86 +1292,657 @@
     if (pointInZone(e.clientX, e.clientY, currentSafeZone())) {
       clearTimeout(unmarkHideTimer);
     } else {
-      scheduleHideUnmarkButton();
+      scheduleHideHoverBar();
     }
   }
 
-  function scheduleHideUnmarkButton() {
+  function scheduleHideHoverBar() {
     clearTimeout(unmarkHideTimer);
-    unmarkHideTimer = setTimeout(hideUnmarkButton, UNMARK_HIDE_DELAY);
+    unmarkHideTimer = setTimeout(hideHoverBar, UNMARK_HIDE_DELAY);
   }
 
-  function hideUnmarkButton() {
+  function hideHoverBar() {
     unmarkRequest += 1;
     clearTimeout(switchCandidateTimer);
     switchCandidateMark = null;
-    if (unmarkBtn) {
-      removeFloatingElement(unmarkBtn);
-      unmarkBtn = null;
+    if (hoverBar) {
+      removeFloatingElement(hoverBar);
+      hoverBar = null;
     }
     hoveredMark = null;
   }
 
-  // ❌ 是彩色表情符号，不受 CSS color 影响，导致按钮理论上换了底色但"X"本身颜色不变；
-  // 改用 currentColor 描边的 SVG 叉号，让图标颜色真正跟随 .twh-theme-light/dark 切换
-  const UNMARK_ICON_SVG =
-    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" ' +
-    'stroke-width="2.5" stroke-linecap="round"><path d="M6 6L18 18M18 6L6 18"/></svg>';
-
-  async function showUnmarkButton(mark) {
+  async function showHoverBar(mark) {
     const request = ++unmarkRequest;
     const layer = await prepareFloatingLayer(mark);
     if (request !== unmarkRequest || !enabled || hoveredMark !== mark || !mark.isConnected ||
         layer.ancestors.some((owner) => !isOpenFloatingOwner(owner))) return;
-    if (unmarkBtn) removeFloatingElement(unmarkBtn);
+    if (hoverBar) removeFloatingElement(hoverBar);
 
-    // 用这条高亮自己记录的 twhMode，而不是当前全局 mode——
-    // 这样悬浮在一条"深色模式下创建"的高亮上时，取消按钮也会以深色模式的皮肤出现，
-    // 和当初创建它时面板的样子保持一致，给用户一个"这是哪套颜色"的心理暗示。
-    // 页面浅色 -> 黑底白 X；页面深色 -> 白底黑 X（见 content.css 中 twh-unmark-btn 的主题配色）
     const markMode = mark.dataset.twhMode === 'dark' ? 'dark' : 'light';
-    unmarkBtn = document.createElement('button');
-    unmarkBtn.className = 'twh-unmark-btn ' + (markMode === 'light' ? 'twh-theme-light' : 'twh-theme-dark');
-    unmarkBtn.innerHTML = UNMARK_ICON_SVG;
-    unmarkBtn.addEventListener('mousedown', (e) => e.preventDefault());
-    unmarkBtn.addEventListener('click', () => {
-      unwrapMark(mark);
-      hideUnmarkButton();
+    const groupId = mark.dataset.twhGroup;
+    const record = groupId ? findHighlightRecord(groupId) : null;
+    const hasNote = !!(record && record.note && record.note.trim());
+
+    hoverBar = document.createElement('div');
+    hoverBar.className = 'twh-hover-bar ' + (markMode === 'light' ? 'twh-theme-light' : 'twh-theme-dark');
+    hoverBar.addEventListener('mousedown', (e) => e.preventDefault());
+
+    const noteBtn = document.createElement('button');
+    noteBtn.className = 'twh-hover-action' + (hasNote ? ' twh-has-note-dot' : '');
+    noteBtn.title = hasNote ? t('hoverViewNoteTip') : t('hoverAddNoteTip');
+    noteBtn.innerHTML = HOVER_NOTE_ICON_SVG;
+    noteBtn.addEventListener('click', () => {
+      hideHoverBar();
+      const rec = groupId ? findHighlightRecord(groupId) : null;
+      if (rec) {
+        showNotePopover(mark, rec, { editing: true });
+      }
     });
 
-    showFloatingElement(unmarkBtn, layer, hideUnmarkButton);
-    positionUnmarkButton(mark);
+    const delBtn = document.createElement('button');
+    delBtn.className = 'twh-hover-action';
+    delBtn.title = t('hoverUnmarkTip');
+    delBtn.innerHTML = UNMARK_ICON_SVG;
+    delBtn.addEventListener('click', () => {
+      unwrapMark(mark);
+      hideHoverBar();
+    });
+
+    if (!tempOnly) hoverBar.appendChild(noteBtn);
+    hoverBar.appendChild(delBtn);
+
+    showFloatingElement(hoverBar, layer, hideHoverBar);
+    positionHoverBar(mark);
   }
 
-  function positionUnmarkButton(mark) {
-    if (!unmarkBtn) return;
+  function positionHoverBar(mark) {
+    if (!hoverBar) return;
     const rects = mark.getClientRects();
     const rect = rects[0] || mark.getBoundingClientRect();
 
-    unmarkBtn.style.visibility = 'hidden';
-    const bw = unmarkBtn.offsetWidth;
-    const bh = unmarkBtn.offsetHeight;
+    hoverBar.style.visibility = 'hidden';
+    const bw = hoverBar.offsetWidth;
+    const bh = hoverBar.offsetHeight;
 
     let top = rect.top - bh - 6;
-    if (top < 0) top = rect.bottom + 6; // 顶部空间不够时改放到文本下方
+    if (top < 0) top = rect.bottom + 6;
 
     let left = rect.left + rect.width / 2 - bw / 2;
     left = Math.max(4, Math.min(left, window.innerWidth - bw - 4));
 
-    unmarkBtn.style.left = `${left}px`;
-    unmarkBtn.style.top = `${top}px`;
-    unmarkBtn.style.visibility = 'visible';
+    hoverBar.style.left = `${left}px`;
+    hoverBar.style.top = `${top}px`;
+    hoverBar.style.visibility = 'visible';
+  }
+
+
+  /* ============ 点击带笔记的高亮弹出笔记浮窗 ============ */
+
+  function savePopoverPinState(nextState) {
+    notePopoverPinState = {
+      pinned: !!nextState.pinned,
+      left: typeof nextState.left === 'number' ? nextState.left : null,
+      top: typeof nextState.top === 'number' ? nextState.top : null,
+    };
+    chrome.storage.local.set({ [POPOVER_PIN_KEY]: notePopoverPinState }).catch(() => {});
+  }
+
+  function clampPopoverPosition(left, top, pw, ph) {
+    const clampedLeft = Math.max(GAP, Math.min(left, Math.max(GAP, window.innerWidth - pw - GAP)));
+    const clampedTop = Math.max(GAP, Math.min(top, Math.max(GAP, window.innerHeight - ph - GAP)));
+    return { left: clampedLeft, top: clampedTop };
+  }
+
+  function hideNotePopover() {
+    notePopoverRequest += 1;
+    notePopoverGroupId = null;
+    notePopoverEditing = false;
+    if (notePopoverDragCleanup) {
+      notePopoverDragCleanup();
+      notePopoverDragCleanup = null;
+    }
+    if (notePopoverEl) {
+      removeFloatingElement(notePopoverEl);
+      notePopoverEl = null;
+    }
+  }
+
+  function keepNotePopoverInViewport() {
+    if (!notePopoverEl) return;
+    const rect = notePopoverEl.getBoundingClientRect();
+    const pos = clampPopoverPosition(rect.left, rect.top, notePopoverEl.offsetWidth, notePopoverEl.offsetHeight);
+    notePopoverEl.style.left = `${pos.left}px`;
+    notePopoverEl.style.top = `${pos.top}px`;
+  }
+
+  async function showNotePopover(mark, record, { editing = false } = {}) {
+    const request = ++notePopoverRequest;
+    const layer = await prepareFloatingLayer(mark);
+    if (
+      request !== notePopoverRequest ||
+      !enabled ||
+      !mark.isConnected ||
+      layer.ancestors.some((owner) => !isOpenFloatingOwner(owner))
+    ) {
+      return;
+    }
+
+    hideHoverBar();
+    if (notePopoverDragCleanup) {
+      notePopoverDragCleanup();
+      notePopoverDragCleanup = null;
+    }
+    if (notePopoverEl) removeFloatingElement(notePopoverEl);
+
+    const markMode = mark.dataset.twhMode === 'dark' ? 'dark' : 'light';
+    const dotColor = markMode === 'dark'
+      ? (record.darkColor || DARK_COLORS[2])
+      : (record.lightColor || LIGHT_COLORS[2]);
+
+    notePopoverGroupId = record.id;
+    notePopoverEditing = !!editing;
+    notePopoverEl = document.createElement('div');
+    notePopoverEl.className = 'twh-note-popover ' + (markMode === 'light' ? 'twh-theme-light' : 'twh-theme-dark');
+
+    const arrow = document.createElement('div');
+    arrow.className = 'twh-arrow';
+
+    const header = document.createElement('div');
+    header.className = 'twh-note-popover-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'twh-note-popover-title';
+
+    const dotWrap = document.createElement('div');
+    dotWrap.className = 'twh-note-popover-dot-wrap';
+
+    const dot = document.createElement('button');
+    dot.type = 'button';
+    dot.className = 'twh-note-popover-dot';
+    dot.style.backgroundColor = dotColor;
+    dot.title = t('changeColorTip');
+
+    const colorPicker = document.createElement('div');
+    colorPicker.className = 'twh-note-color-picker';
+
+    const renderColorPickerOptions = () => {
+      colorPicker.innerHTML = '';
+      const latestRec = findHighlightRecord(record.id) || record;
+      LIGHT_COLORS.forEach((lc, idx) => {
+        const dc = DARK_COLORS[idx];
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = 'twh-note-color-option' + (latestRec.lightColor === lc ? ' twh-selected' : '');
+        opt.style.backgroundColor = markMode === 'dark' ? dc : lc;
+        opt.title = t('shortcutTip', { n: idx + 1 });
+        opt.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const target = findHighlightRecord(record.id);
+          if (target) {
+            target.lightColor = lc;
+            target.darkColor = dc;
+            target.updatedAt = Date.now();
+            const page = getPageRecord(currentPageUrl, false);
+            if (page) page.updatedAt = Date.now();
+            updateGroupVisuals(record.id, { lightColor: lc, darkColor: dc });
+            persistData();
+            refreshSidebarUI();
+          }
+          dot.style.backgroundColor = markMode === 'dark' ? dc : lc;
+          colorPicker.classList.remove('twh-open');
+        });
+        colorPicker.appendChild(opt);
+      });
+    };
+
+    dot.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    dot.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const willOpen = !colorPicker.classList.contains('twh-open');
+      if (willOpen) renderColorPickerOptions();
+      colorPicker.classList.toggle('twh-open', willOpen);
+    });
+    colorPicker.addEventListener('mousedown', (ev) => ev.stopPropagation());
+
+    dotWrap.appendChild(dot);
+
+    const label = document.createElement('span');
+    label.textContent = t('popoverNoteTitle');
+
+    const timeSpan = document.createElement('span');
+    timeSpan.className = 'twh-note-popover-time';
+    timeSpan.textContent = formatShortTime(record.updatedAt || record.createdAt);
+
+    titleWrap.appendChild(dotWrap);
+    titleWrap.appendChild(label);
+    titleWrap.appendChild(timeSpan);
+
+    const actions = document.createElement('div');
+    actions.className = 'twh-note-popover-actions';
+
+    // 置顶按钮（位于编辑按钮左侧）
+    const pinBtn = document.createElement('button');
+    pinBtn.className = 'twh-note-popover-btn twh-note-popover-pin' + (notePopoverPinState.pinned ? ' twh-pin-active' : '');
+    pinBtn.innerHTML = PIN_ICON_SVG;
+    pinBtn.title = notePopoverPinState.pinned ? t('popoverUnpinTip') : t('popoverPinTip');
+    pinBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!notePopoverEl) return;
+      const nextPinned = !notePopoverPinState.pinned;
+      if (nextPinned) {
+        const rect = notePopoverEl.getBoundingClientRect();
+        savePopoverPinState({ pinned: true, left: Math.round(rect.left), top: Math.round(rect.top) });
+        arrow.style.display = 'none';
+      } else {
+        savePopoverPinState({ pinned: false, left: null, top: null });
+      }
+      pinBtn.classList.toggle('twh-pin-active', nextPinned);
+      pinBtn.title = nextPinned ? t('popoverUnpinTip') : t('popoverPinTip');
+    });
+
+    const editBtn = document.createElement('button');
+    editBtn.className = 'twh-note-popover-btn twh-note-popover-edit';
+    editBtn.textContent = t('popoverEdit');
+    editBtn.title = t('popoverEditTip');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'twh-note-popover-btn twh-note-popover-close';
+    closeBtn.innerHTML = UNMARK_ICON_SVG;
+    closeBtn.title = t('popoverCloseTip');
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      hideNotePopover();
+    });
+
+    actions.appendChild(pinBtn);
+    actions.appendChild(editBtn);
+    actions.appendChild(closeBtn);
+    header.appendChild(titleWrap);
+    header.appendChild(actions);
+
+    const contentContainer = document.createElement('div');
+    contentContainer.className = 'twh-note-popover-content';
+
+    function renderPopoverContent(isEditMode) {
+      notePopoverEditing = isEditMode;
+      editBtn.style.display = isEditMode ? 'none' : '';
+      contentContainer.innerHTML = '';
+
+      const latest = findHighlightRecord(record.id) || record;
+
+      if (!isEditMode) {
+        const body = document.createElement('div');
+        body.className = 'twh-note-popover-body';
+        renderNoteIntoElement(body, latest.note || '');
+        contentContainer.appendChild(body);
+        requestAnimationFrame(keepNotePopoverInViewport);
+        return;
+      }
+
+      const editor = document.createElement('div');
+      editor.className = 'twh-note-popover-editor';
+
+      // 加粗 / 斜体 / 下划线样式工具栏
+      const fmtBar = document.createElement('div');
+      fmtBar.className = 'twh-note-popover-fmt-bar';
+
+      const fmtDefs = [
+        { cmd: 'bold', html: '<b>B</b>', tipKey: 'fmtBoldTip' },
+        { cmd: 'italic', html: '<i>I</i>', tipKey: 'fmtItalicTip' },
+        { cmd: 'underline', html: '<u>U</u>', tipKey: 'fmtUnderlineTip' },
+        { cmd: 'wavy', tag: 'ins', html: '<span class="twh-fmt-wavy-icon">W</span>', tipKey: 'fmtWavyTip' },
+        { cmd: 'strikeThrough', html: '<s>S</s>', tipKey: 'fmtStrikeTip' },
+        { cmd: 'shade', tag: 'mark', html: '<span class="twh-fmt-shade-icon">A</span>', tipKey: 'fmtShadeTip' },
+      ];
+      const fmtBtns = [];
+
+      const editable = document.createElement('div');
+      editable.className = 'twh-note-popover-richtext';
+      editable.contentEditable = 'true';
+      editable.dataset.placeholder = t('notePlaceholder');
+      renderNoteIntoElement(editable, latest.note || '');
+
+      const syncFmtStates = () => {
+        fmtBtns.forEach(({ btn, cmd, tag }) => {
+          let active = false;
+          if (tag) {
+            active = isSelectionInsideTag(editable, tag);
+          } else {
+            try {
+              active = document.queryCommandState(cmd);
+            } catch (e) {
+              active = false;
+            }
+          }
+          btn.classList.toggle('twh-fmt-active', !!active);
+        });
+      };
+
+      fmtDefs.forEach(({ cmd, tag, html, tipKey }) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'twh-note-fmt-btn';
+        btn.dataset.fmtCmd = cmd;
+        btn.innerHTML = html;
+        btn.title = t(tipKey);
+        btn.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        });
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (tag) {
+            toggleInlineTag(editable, tag);
+          } else {
+            editable.focus();
+            try {
+              document.execCommand(cmd, false);
+            } catch (e) {
+              /* 忽略 */
+            }
+          }
+          syncFmtStates();
+        });
+        fmtBar.appendChild(btn);
+        fmtBtns.push({ btn, cmd, tag });
+      });
+
+      // 粘贴时剥离外部网页样式，仅保留纯文本
+      editable.addEventListener('paste', (ev) => {
+        ev.preventDefault();
+        const plain = (ev.clipboardData || window.clipboardData)?.getData('text/plain') || '';
+        document.execCommand('insertText', false, plain);
+      });
+      editable.addEventListener('keyup', syncFmtStates);
+      editable.addEventListener('mouseup', syncFmtStates);
+
+      const footer = document.createElement('div');
+      footer.className = 'twh-note-popover-edit-footer';
+
+      const hint = document.createElement('span');
+      hint.className = 'twh-note-popover-hint';
+      hint.textContent = t('popoverSaveHint');
+
+      const btnGroup = document.createElement('div');
+      btnGroup.className = 'twh-note-popover-edit-btns';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'twh-note-popover-btn twh-note-popover-cancel';
+      cancelBtn.textContent = t('popoverCancel');
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'twh-note-popover-save';
+      saveBtn.textContent = t('popoverSave');
+
+      const commitSave = () => {
+        const target = findHighlightRecord(record.id);
+        if (!target) {
+          hideNotePopover();
+          return;
+        }
+        const cleanedHtml = sanitizeNoteHtml(editable.innerHTML);
+        const hasText = !!noteToPlainText(cleanedHtml).trim();
+        target.note = cleanedHtml;
+        target.updatedAt = Date.now();
+        const page = getPageRecord(currentPageUrl, false);
+        if (page) page.updatedAt = Date.now();
+        updateGroupVisuals(record.id, { hasNote: hasText });
+        persistData();
+        refreshSidebarUI();
+        timeSpan.textContent = formatShortTime(target.updatedAt);
+
+        if (hasText) {
+          renderPopoverContent(false);
+        } else {
+          hideNotePopover();
+        }
+      };
+
+      const cancelEdit = () => {
+        const cur = findHighlightRecord(record.id);
+        if (cur && noteToPlainText(cur.note).trim()) {
+          renderPopoverContent(false);
+        } else {
+          hideNotePopover();
+        }
+      };
+
+      editable.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          commitSave();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelEdit();
+        } else if ((e.ctrlKey || e.metaKey) && ['b', 'i', 'u'].includes(e.key.toLowerCase())) {
+          setTimeout(syncFmtStates, 0);
+        }
+      });
+
+      cancelBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        cancelEdit();
+      });
+
+      saveBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        commitSave();
+      });
+
+      btnGroup.appendChild(cancelBtn);
+      btnGroup.appendChild(saveBtn);
+      footer.appendChild(hint);
+      footer.appendChild(btnGroup);
+      editor.appendChild(fmtBar);
+      editor.appendChild(editable);
+      editor.appendChild(footer);
+      contentContainer.appendChild(editor);
+
+      requestAnimationFrame(() => {
+        keepNotePopoverInViewport();
+        editable.focus();
+        const range = document.createRange();
+        range.selectNodeContents(editable);
+        range.collapse(false);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        syncFmtStates();
+      });
+    }
+
+    editBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      renderPopoverContent(true);
+    });
+
+    notePopoverEl.appendChild(arrow);
+    notePopoverEl.appendChild(colorPicker);
+    notePopoverEl.appendChild(header);
+    notePopoverEl.appendChild(contentContainer);
+
+    // 拖动标题栏移动笔记弹窗
+    notePopoverEl.addEventListener('mousedown', (ev) => {
+      if (
+        colorPicker.classList.contains('twh-open') &&
+        !eventIncludes(ev, dotWrap) &&
+        !eventIncludes(ev, colorPicker)
+      ) {
+        colorPicker.classList.remove('twh-open');
+      }
+    });
+
+    const onHeaderMouseDown = (e) => {
+      if (e.button !== 0) return;
+      if (eventIncludes(e, actions) || eventIncludes(e, dotWrap)) return;
+      colorPicker.classList.remove('twh-open');
+      e.preventDefault();
+      if (!notePopoverEl) return;
+
+      const rect = notePopoverEl.getBoundingClientRect();
+      const offsetX = e.clientX - rect.left;
+      const offsetY = e.clientY - rect.top;
+      const pw = notePopoverEl.offsetWidth;
+      const ph = notePopoverEl.offsetHeight;
+
+      notePopoverEl.classList.add('twh-dragging');
+      arrow.style.display = 'none';
+
+      const onMove = (moveEvent) => {
+        if (!notePopoverEl) return;
+        const pos = clampPopoverPosition(moveEvent.clientX - offsetX, moveEvent.clientY - offsetY, pw, ph);
+        notePopoverEl.style.left = `${pos.left}px`;
+        notePopoverEl.style.top = `${pos.top}px`;
+      };
+
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove, true);
+        window.removeEventListener('mouseup', onUp, true);
+        notePopoverDragCleanup = null;
+        if (!notePopoverEl) return;
+        notePopoverEl.classList.remove('twh-dragging');
+        if (notePopoverPinState.pinned) {
+          const finalRect = notePopoverEl.getBoundingClientRect();
+          savePopoverPinState({
+            pinned: true,
+            left: Math.round(finalRect.left),
+            top: Math.round(finalRect.top),
+          });
+        }
+      };
+
+      window.addEventListener('mousemove', onMove, true);
+      window.addEventListener('mouseup', onUp, true);
+      notePopoverDragCleanup = () => {
+        window.removeEventListener('mousemove', onMove, true);
+        window.removeEventListener('mouseup', onUp, true);
+      };
+    };
+
+    header.addEventListener('mousedown', onHeaderMouseDown);
+
+    renderPopoverContent(!!editing);
+    showFloatingElement(notePopoverEl, layer, hideNotePopover);
+    positionNotePopover(mark);
+    requestAnimationFrame(() => notePopoverEl && notePopoverEl.classList.add('twh-visible'));
+  }
+
+  function positionNotePopover(mark) {
+    if (!notePopoverEl) return;
+    notePopoverEl.style.visibility = 'hidden';
+    notePopoverEl.style.left = '0px';
+    notePopoverEl.style.top = '0px';
+    const pw = notePopoverEl.offsetWidth;
+    const ph = notePopoverEl.offsetHeight;
+    const arrow = notePopoverEl.querySelector('.twh-arrow');
+
+    // 若已置顶并记录了拖动位置，下次弹窗继续显示在上一次拖动的位置
+    if (
+      notePopoverPinState.pinned &&
+      typeof notePopoverPinState.left === 'number' &&
+      typeof notePopoverPinState.top === 'number'
+    ) {
+      const pos = clampPopoverPosition(notePopoverPinState.left, notePopoverPinState.top, pw, ph);
+      notePopoverEl.style.left = `${pos.left}px`;
+      notePopoverEl.style.top = `${pos.top}px`;
+      if (arrow) arrow.style.display = 'none';
+      notePopoverEl.style.visibility = 'visible';
+      return;
+    }
+
+    const rects = mark.getClientRects();
+    const rect = rects[0] || mark.getBoundingClientRect();
+
+    let placement = 'below';
+    let top = rect.bottom + GAP;
+    if (top + ph > window.innerHeight) {
+      top = rect.top - ph - GAP;
+      placement = 'above';
+    }
+    if (top < GAP) top = GAP;
+
+    let left = rect.left + rect.width / 2 - pw / 2;
+    left = Math.max(GAP, Math.min(left, window.innerWidth - pw - GAP));
+
+    notePopoverEl.style.left = `${left}px`;
+    notePopoverEl.style.top = `${top}px`;
+    notePopoverEl.style.visibility = 'visible';
+
+    if (arrow) {
+      arrow.style.display = '';
+      const HALF = 6;
+      const MARGIN = 14;
+      let center = rect.left + rect.width / 2 - left;
+      center = Math.max(MARGIN, Math.min(center, pw - MARGIN));
+      arrow.style.left = `${center - HALF}px`;
+      arrow.classList.toggle('twh-arrow-up', placement === 'below');
+      arrow.classList.toggle('twh-arrow-down', placement === 'above');
+    }
+  }
+
+  function onRootClick(e) {
+    if (!enabled || tempOnly) return;
+    if (e.button !== 0) return;
+    if (eventPath(e).some(isSidebarNode)) return;
+    if (eventIncludes(e, panelEl) || eventIncludes(e, hoverBar) || eventIncludes(e, notePopoverEl)) return;
+
+    const mark = eventPath(e).find(
+      (node) => node.nodeType === Node.ELEMENT_NODE && node.classList.contains(HL_CLASS)
+    );
+    if (!mark) return;
+
+    // 如果用户是在拖拽选中文字，不弹出笔记浮窗
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+
+    const groupId = mark.dataset.twhGroup;
+    if (!groupId) return;
+    const record = findHighlightRecord(groupId);
+    if (!record || !record.note || !record.note.trim()) return;
+
+    if (notePopoverEl && notePopoverGroupId === groupId) {
+      hideNotePopover();
+      return;
+    }
+    showNotePopover(mark, record);
+  }
+
+  function deleteHighlightById(groupId, fallbackMark = null) {
+    removeHighlightGroup(groupId, fallbackMark);
+    if (groupId) {
+      removeFromHistory(groupId);
+      if (!tempOnly) {
+        const page = getPageRecord(currentPageUrl, false);
+        if (page && Array.isArray(page.highlights)) {
+          page.highlights = page.highlights.filter((h) => h.id !== groupId);
+          page.updatedAt = Date.now();
+          pruneEmptyPage(currentPageUrl);
+          persistData();
+        }
+      }
+      if (hoveredMark && hoveredMark.dataset.twhGroup === groupId) {
+        hideHoverBar();
+      }
+      if (notePopoverGroupId === groupId) {
+        hideNotePopover();
+      }
+    }
+    if (!tempOnly) refreshSidebarUI();
   }
 
   function unwrapMark(mark) {
     const groupId = mark.dataset.twhGroup;
-    removeHighlightGroup(groupId, mark);
-    if (groupId) removeFromHistory(groupId);
+    deleteHighlightById(groupId, mark);
   }
 
   function removeHighlightGroup(groupId, fallbackMark) {
-    // 同一次高亮操作可能因跨越多个文本节点/元素而被拆分成若干个 span，
-    // 这里按分组 id 一次性全部移除，而不是只移除某一小段
     const marks = new Set(fallbackMark ? [fallbackMark] : []);
     if (groupId) {
       const selector = '.' + HL_CLASS + '[data-twh-group="' + CSS.escape(groupId) + '"]';
@@ -898,13 +1964,965 @@
   function undoLastHighlight() {
     const groupId = highlightHistory.pop();
     if (!groupId) return false;
-
-    removeHighlightGroup(groupId);
-    // 如果鼠标正悬浮在被撤销的这条高亮上，同步收起取消按钮，避免按钮悬空
-    if (hoveredMark && hoveredMark.dataset.twhGroup === groupId) {
-      hideUnmarkButton();
-    }
+    deleteHighlightById(groupId);
     return true;
+  }
+
+  function scrollToHighlight(groupId) {
+    const selector = '.' + HL_CLASS + '[data-twh-group="' + CSS.escape(groupId) + '"]';
+    const marks = queryAllRoots(selector);
+    const first = marks[0];
+    if (!first) return false;
+    first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    marks.forEach((span) => {
+      span.animate(
+        [
+          { outline: '2px solid transparent', outlineOffset: '2px' },
+          { outline: '2px solid currentColor', outlineOffset: '3px' },
+          { outline: '2px solid transparent', outlineOffset: '2px' },
+        ],
+        { duration: 900, easing: 'ease-in-out' }
+      );
+    });
+    return true;
+  }
+
+  /* ============ 侧边栏笔记 UI（独立 Shadow DOM 封装） ============ */
+
+  let sidebarHost = null;
+  let sidebarShadow = null;
+  let sidebarOpen = false;
+  let sidebarTab = 'current'; // 'current' | 'all'
+  let sidebarFilterNotesOnly = false;
+  let sidebarSearchQuery = '';
+  let sidebarToastTimer = null;
+  let pageNoteSaveTimer = null;
+  const noteSaveTimers = new Map();
+
+  const SIDEBAR_CSS = `
+    :host {
+      all: initial;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+
+    .hs-root {
+      --bg: #ffffff;
+      --bg-subtle: #f5f6f8;
+      --border: #e5e7eb;
+      --text: #1f2328;
+      --text-muted: #656d76;
+      --accent: #3a3a3d;
+      --accent-text: #ffffff;
+      --danger: #e5484d;
+      --success: #30a46c;
+      --shadow: -6px 0 24px rgba(0, 0, 0, 0.14);
+      font-size: 13px;
+      color: var(--text);
+    }
+    .hs-root.hs-dark {
+      --bg: #1e1e22;
+      --bg-subtle: #28282d;
+      --border: #36363d;
+      --text: #f2f2f5;
+      --text-muted: #a1a1aa;
+      --accent: #e9e9ec;
+      --accent-text: #1e1e22;
+      --shadow: -6px 0 28px rgba(0, 0, 0, 0.45);
+    }
+
+    .hs-fab {
+      position: fixed;
+      right: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 2147483645;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 8px 10px 8px 12px;
+      border: 1px solid var(--border);
+      border-right: none;
+      border-radius: 999px 0 0 999px;
+      background: var(--bg);
+      color: var(--text);
+      box-shadow: -2px 2px 12px rgba(0, 0, 0, 0.14);
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+    .hs-fab:hover {
+      transform: translateY(-50%) translateX(-2px);
+    }
+    .hs-fab.hs-hidden {
+      display: none;
+    }
+
+    .hs-drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: 360px;
+      max-width: 92vw;
+      height: 100vh;
+      z-index: 2147483646;
+      background: var(--bg);
+      color: var(--text);
+      border-left: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .hs-drawer.hs-open {
+      transform: translateX(0);
+    }
+
+    .hs-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      gap: 8px;
+    }
+    .hs-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .hs-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin: 0;
+    }
+    .hs-count {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      color: var(--text-muted);
+    }
+    .hs-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .hs-icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    .hs-icon-btn:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
+
+    .hs-toast {
+      margin: 8px 14px 0;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      background: var(--bg-subtle);
+      color: var(--text);
+      display: none;
+    }
+    .hs-toast.hs-show { display: block; }
+    .hs-toast.hs-ok { background: rgba(48, 164, 108, 0.15); color: var(--success); }
+    .hs-toast.hs-err { background: rgba(229, 72, 77, 0.15); color: var(--danger); }
+
+    .hs-tabs {
+      display: flex;
+      padding: 8px 14px 0;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .hs-tab {
+      flex: 1;
+      padding: 8px 6px;
+      border: none;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: center;
+    }
+    .hs-tab.hs-active {
+      color: var(--text);
+      border-bottom-color: var(--text);
+    }
+
+    .hs-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .hs-page-note-box {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+    }
+    .hs-section-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .hs-textarea {
+      width: 100%;
+      min-height: 56px;
+      resize: vertical;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1.5;
+      padding: 7px 9px;
+      outline: none;
+    }
+    .hs-textarea:focus {
+      border-color: var(--text-muted);
+    }
+    .hs-fmt-bar {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      margin-bottom: 4px;
+    }
+    .hs-fmt-btn {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-family: Georgia, "Times New Roman", serif;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    .hs-fmt-btn:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
+    .hs-richtext {
+      width: 100%;
+      min-height: 54px;
+      max-height: 180px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1.5;
+      padding: 7px 9px;
+      outline: none;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .hs-richtext:focus {
+      border-color: var(--text-muted);
+    }
+    .hs-richtext:empty::before {
+      content: attr(data-placeholder);
+      color: var(--text-muted);
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .hs-richtext b, .hs-richtext strong { font-weight: 700; }
+    .hs-richtext i, .hs-richtext em { font-style: italic; }
+    .hs-richtext u { text-decoration: underline; text-underline-offset: 2px; }
+    .hs-richtext s, .hs-richtext strike { text-decoration: line-through; }
+    .hs-richtext ins { text-decoration: underline wavy #e5484d; text-underline-offset: 2px; }
+    .hs-richtext mark { background: rgba(255, 224, 102, 0.58); color: inherit; border-radius: 3px; padding: 0 2px; }
+    .hs-root.hs-dark .hs-richtext mark { background: rgba(255, 212, 59, 0.32); }
+    .hs-fmt-wavy { text-decoration: underline wavy #e5484d; text-underline-offset: 1px; }
+    .hs-fmt-shade { display: inline-block; line-height: 1.1; padding: 1px 4px; border-radius: 3px; background: rgba(255, 212, 59, 0.55); color: inherit; }
+
+    .hs-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .hs-filter-group {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border-radius: 7px;
+      padding: 2px;
+    }
+    .hs-filter-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11.5px;
+      padding: 4px 9px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .hs-filter-btn.hs-active {
+      background: var(--bg);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+
+    .hs-search {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .hs-search:focus {
+      border-color: var(--text-muted);
+      background: var(--bg);
+    }
+
+    .hs-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .hs-card.hs-focused {
+      border-color: var(--text);
+      box-shadow: 0 0 0 1px var(--text);
+    }
+    .hs-quote {
+      padding: 9px 11px;
+      border-left: 4px solid #FFF2B8;
+      background: var(--bg-subtle);
+      font-size: 12.5px;
+      line-height: 1.5;
+      cursor: pointer;
+      word-break: break-word;
+    }
+    .hs-quote:hover {
+      filter: brightness(0.97);
+    }
+    .hs-card-body {
+      padding: 8px 10px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .hs-card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .hs-mini-swatches {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .hs-mini-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1px solid rgba(0, 0, 0, 0.18);
+      cursor: pointer;
+      padding: 0;
+    }
+    .hs-mini-dot.hs-selected {
+      transform: scale(1.22);
+      box-shadow: 0 0 0 1.5px var(--text);
+    }
+    .hs-card-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .hs-text-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11.5px;
+      cursor: pointer;
+      padding: 2px 5px;
+      border-radius: 5px;
+    }
+    .hs-text-btn:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
+    .hs-text-btn.hs-danger:hover {
+      color: var(--danger);
+    }
+
+    .hs-page-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 11px;
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .hs-page-item-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      text-decoration: none;
+      word-break: break-word;
+    }
+    .hs-page-item-title:hover {
+      text-decoration: underline;
+    }
+    .hs-page-item-url {
+      font-size: 11px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .hs-page-preview {
+      font-size: 12px;
+      color: var(--text-muted);
+      border-left: 3px solid var(--border);
+      padding-left: 8px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .hs-empty {
+      text-align: center;
+      padding: 36px 16px;
+      color: var(--text-muted);
+      font-size: 12.5px;
+      line-height: 1.7;
+    }
+  `;
+
+  function ensureSidebarHost() {
+    if (sidebarHost && sidebarHost.isConnected) return;
+    sidebarHost = document.createElement('div');
+    sidebarHost.id = SIDEBAR_HOST_ID;
+    sidebarShadow = sidebarHost.attachShadow({ mode: 'open' });
+
+    const style = document.createElement('style');
+    style.textContent = SIDEBAR_CSS;
+    sidebarShadow.appendChild(style);
+
+    const root = document.createElement('div');
+    root.className = 'hs-root';
+    root.innerHTML = `
+      <button class="hs-fab hs-hidden" id="hsFab" title="打开 Hyliter 笔记侧边栏">
+        <span>📝</span>
+        <span id="hsFabCount">0</span>
+      </button>
+      <aside class="hs-drawer" id="hsDrawer" aria-label="Hyliter 笔记侧边栏">
+        <div class="hs-header">
+          <div class="hs-title-wrap">
+            <h2 class="hs-title" id="hsTitle">Hyliter 笔记</h2>
+            <span class="hs-count" id="hsHeaderCount">0</span>
+          </div>
+          <div class="hs-header-actions">
+            <button class="hs-icon-btn" id="hsBackupBtn" title="立即备份到 WebDAV">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path>
+                <polyline points="12 12 12 17"></polyline>
+                <polyline points="9.5 14.5 12 12 14.5 14.5"></polyline>
+              </svg>
+            </button>
+            <button class="hs-icon-btn" id="hsSettingsBtn" title="设置与 WebDAV 备份">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              </svg>
+            </button>
+            <button class="hs-icon-btn" id="hsCloseBtn" title="收起侧边栏 (Esc)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <path d="M6 6L18 18M18 6L6 18"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="hs-toast" id="hsToast"></div>
+        <div class="hs-tabs">
+          <button class="hs-tab hs-active" id="hsTabCurrent">当前页面</button>
+          <button class="hs-tab" id="hsTabAll">全部页面</button>
+        </div>
+        <div class="hs-body" id="hsBody"></div>
+      </aside>
+    `;
+    sidebarShadow.appendChild(root);
+    (document.documentElement || document.body).appendChild(sidebarHost);
+
+    // 绑定固定控件事件
+    sidebarShadow.getElementById('hsFab').addEventListener('click', () => openSidebar());
+    sidebarShadow.getElementById('hsCloseBtn').addEventListener('click', closeSidebar);
+    sidebarShadow.getElementById('hsSettingsBtn').addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'HYLITER_OPEN_OPTIONS' }).catch(() => {});
+    });
+    sidebarShadow.getElementById('hsBackupBtn').addEventListener('click', triggerQuickBackup);
+    sidebarShadow.getElementById('hsTabCurrent').addEventListener('click', () => {
+      sidebarTab = 'current';
+      refreshSidebarUI();
+    });
+    sidebarShadow.getElementById('hsTabAll').addEventListener('click', () => {
+      sidebarTab = 'all';
+      refreshSidebarUI();
+    });
+  }
+
+  function showSidebarToast(msg, type = 'ok') {
+    ensureSidebarHost();
+    const toast = sidebarShadow.getElementById('hsToast');
+    clearTimeout(sidebarToastTimer);
+    toast.textContent = msg;
+    toast.className = `hs-toast hs-show ${type === 'err' ? 'hs-err' : 'hs-ok'}`;
+    sidebarToastTimer = setTimeout(() => {
+      toast.className = 'hs-toast';
+    }, 3500);
+  }
+
+  async function triggerQuickBackup() {
+    showSidebarToast(t('toastBackingUp'), 'ok');
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'HYLITER_WEBDAV_BACKUP' });
+      if (res && res.ok) {
+        showSidebarToast(t('toastBackupOk', { path: res.remotePath }), 'ok');
+      } else {
+        const errMsg = (res && res.error) || t('toastBackupFail');
+        showSidebarToast(errMsg, 'err');
+      }
+    } catch (e) {
+      showSidebarToast(t('toastBgError'), 'err');
+    }
+  }
+
+  function openSidebar({ tab = null, focusHighlightId = null } = {}) {
+    if (tempOnly) return;
+    ensureSidebarHost();
+    if (tab) sidebarTab = tab;
+    sidebarOpen = true;
+    const root = sidebarShadow.querySelector('.hs-root');
+    root.classList.toggle('hs-dark', detectPageTheme() === 'dark');
+    sidebarShadow.getElementById('hsDrawer').classList.add('hs-open');
+    refreshSidebarUI(focusHighlightId);
+  }
+
+  function closeSidebar() {
+    sidebarOpen = false;
+    if (!sidebarShadow) return;
+    sidebarShadow.getElementById('hsDrawer').classList.remove('hs-open');
+    updateFabVisibility();
+  }
+
+  function toggleSidebar() {
+    if (sidebarOpen) closeSidebar();
+    else openSidebar();
+  }
+
+  function updateFabVisibility() {
+    if (!sidebarShadow) return;
+    const fab = sidebarShadow.getElementById('hsFab');
+    const fabCount = sidebarShadow.getElementById('hsFabCount');
+    const page = getPageRecord(currentPageUrl, false);
+    const hlCount = page && Array.isArray(page.highlights) ? page.highlights.length : 0;
+    const hasPageNote = !!(page && page.pageNote && page.pageNote.trim());
+    const total = hlCount + (hasPageNote ? 1 : 0);
+
+    fabCount.textContent = String(hlCount || (hasPageNote ? 1 : 0));
+    const shouldShow = enabled && !tempOnly && !sidebarOpen && total > 0;
+    fab.classList.toggle('hs-hidden', !shouldShow);
+  }
+
+  function formatShortTime(ts) {
+    if (!ts) return '';
+    try {
+      const d = new Date(ts);
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function refreshSidebarUI(focusHighlightId = null) {
+    ensureSidebarHost();
+    const root = sidebarShadow.querySelector('.hs-root');
+    root.classList.toggle('hs-dark', detectPageTheme() === 'dark');
+
+    const page = getPageRecord(currentPageUrl, false);
+    const hlList = (page && Array.isArray(page.highlights)) ? page.highlights : [];
+    const allPages = Object.values((hyliterData && hyliterData.pages) || {});
+
+    sidebarShadow.getElementById('hsHeaderCount').textContent = String(hlList.length);
+    const titleEl = sidebarShadow.getElementById('hsTitle');
+    if (titleEl) titleEl.textContent = t('sidebarTitle');
+    const drawerEl = sidebarShadow.getElementById('hsDrawer');
+    if (drawerEl) drawerEl.setAttribute('aria-label', t('sidebarTitle'));
+    sidebarShadow.getElementById('hsFab').title = t('sidebarFabTip');
+    sidebarShadow.getElementById('hsBackupBtn').title = t('sidebarQuickBackupTip');
+    sidebarShadow.getElementById('hsSettingsBtn').title = t('sidebarSettingsTip');
+    sidebarShadow.getElementById('hsCloseBtn').title = t('sidebarCloseTip');
+    const tabCurrent = sidebarShadow.getElementById('hsTabCurrent');
+    const tabAll = sidebarShadow.getElementById('hsTabAll');
+    tabCurrent.textContent = t('tabCurrentPage', { n: hlList.length });
+    tabAll.textContent = t('tabAllPages', { n: allPages.length });
+    tabCurrent.classList.toggle('hs-active', sidebarTab === 'current');
+    tabAll.classList.toggle('hs-active', sidebarTab === 'all');
+
+    updateFabVisibility();
+
+    if (!sidebarOpen) return;
+
+    const body = sidebarShadow.getElementById('hsBody');
+    body.innerHTML = '';
+
+    if (sidebarTab === 'current') {
+      renderCurrentPageTab(body, page, hlList, focusHighlightId);
+    } else {
+      renderAllPagesTab(body, allPages);
+    }
+  }
+
+  function renderCurrentPageTab(container, page, hlList, focusHighlightId) {
+    // 1. 页面级笔记
+    const pageNoteBox = document.createElement('div');
+    pageNoteBox.className = 'hs-page-note-box';
+    pageNoteBox.innerHTML = `
+      <div class="hs-section-label">
+        <span>${t('pageNoteLabel')}</span>
+        <span id="hsPageNoteState" style="font-weight:400;"></span>
+      </div>
+      <textarea class="hs-textarea" id="hsPageNoteInput" placeholder="${t('pageNotePlaceholder')}"></textarea>
+    `;
+    const pageNoteInput = pageNoteBox.querySelector('#hsPageNoteInput');
+    const pageNoteState = pageNoteBox.querySelector('#hsPageNoteState');
+    pageNoteInput.value = (page && page.pageNote) || '';
+    const savePageNoteNow = () => {
+      clearTimeout(pageNoteSaveTimer);
+      const rec = getPageRecord(currentPageUrl, true);
+      rec.title = document.title || rec.title || currentPageUrl;
+      rec.pageNote = pageNoteInput.value;
+      rec.updatedAt = Date.now();
+      pruneEmptyPage(currentPageUrl);
+      persistData();
+      pageNoteState.textContent = t('autoSaved');
+      updateFabVisibility();
+    };
+    pageNoteInput.addEventListener('input', () => {
+      pageNoteState.textContent = t('saving');
+      clearTimeout(pageNoteSaveTimer);
+      pageNoteSaveTimer = setTimeout(savePageNoteNow, 350);
+    });
+    pageNoteInput.addEventListener('blur', savePageNoteNow);
+    container.appendChild(pageNoteBox);
+
+    // 2. 筛选栏
+    const toolbar = document.createElement('div');
+    toolbar.className = 'hs-toolbar';
+    toolbar.innerHTML = `
+      <div class="hs-filter-group">
+        <button class="hs-filter-btn ${!sidebarFilterNotesOnly ? 'hs-active' : ''}" data-filter="all">${t('filterAll', { n: hlList.length })}</button>
+        <button class="hs-filter-btn ${sidebarFilterNotesOnly ? 'hs-active' : ''}" data-filter="notes">${t('filterNotesOnly', { n: hlList.filter((h) => h.note && h.note.trim()).length })}</button>
+      </div>
+    `;
+    toolbar.querySelectorAll('[data-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sidebarFilterNotesOnly = btn.dataset.filter === 'notes';
+        refreshSidebarUI();
+      });
+    });
+    container.appendChild(toolbar);
+
+    // 3. 高亮与批注卡片列表
+    const visibleList = sidebarFilterNotesOnly
+      ? hlList.filter((h) => h.note && h.note.trim())
+      : hlList;
+
+    if (!visibleList.length) {
+      const empty = document.createElement('div');
+      empty.className = 'hs-empty';
+      empty.textContent = sidebarFilterNotesOnly
+        ? t('emptyNotesOnly')
+        : t('emptyHighlights');
+      container.appendChild(empty);
+      return;
+    }
+
+    const isDark = detectPageTheme() === 'dark';
+
+    visibleList.forEach((item) => {
+      const card = document.createElement('div');
+      card.className = 'hs-card' + (focusHighlightId === item.id ? ' hs-focused' : '');
+
+      const quote = document.createElement('div');
+      quote.className = 'hs-quote';
+      quote.style.borderLeftColor = isDark ? (item.darkColor || DARK_COLORS[2]) : (item.lightColor || LIGHT_COLORS[2]);
+      quote.textContent = item.text;
+      quote.title = t('quoteScrollTip');
+      quote.addEventListener('click', () => {
+        if (!scrollToHighlight(item.id)) {
+          showSidebarToast(t('quoteNotFoundToast'), 'err');
+        }
+      });
+
+      const bodyDiv = document.createElement('div');
+      bodyDiv.className = 'hs-card-body';
+
+      const fmtBar = document.createElement('div');
+      fmtBar.className = 'hs-fmt-bar';
+
+      const noteArea = document.createElement('div');
+      noteArea.className = 'hs-richtext';
+      noteArea.contentEditable = 'true';
+      noteArea.dataset.placeholder = t('notePlaceholder');
+      renderNoteIntoElement(noteArea, item.note || '');
+
+      const saveItemNoteNow = () => {
+        clearTimeout(noteSaveTimers.get(item.id));
+        const target = findHighlightRecord(item.id);
+        if (!target) return;
+        const cleaned = sanitizeNoteHtml(noteArea.innerHTML);
+        target.note = cleaned;
+        target.updatedAt = Date.now();
+        const p = getPageRecord(currentPageUrl, false);
+        if (p) p.updatedAt = Date.now();
+        updateGroupVisuals(item.id, { hasNote: !!noteToPlainText(cleaned).trim() });
+        persistData();
+      };
+
+      [
+        { cmd: 'bold', html: '<b>B</b>', tipKey: 'fmtBoldTip' },
+        { cmd: 'italic', html: '<i>I</i>', tipKey: 'fmtItalicTip' },
+        { cmd: 'underline', html: '<u>U</u>', tipKey: 'fmtUnderlineTip' },
+        { cmd: 'wavy', tag: 'ins', html: '<span class="hs-fmt-wavy">W</span>', tipKey: 'fmtWavyTip' },
+        { cmd: 'strikeThrough', html: '<s>S</s>', tipKey: 'fmtStrikeTip' },
+        { cmd: 'shade', tag: 'mark', html: '<span class="hs-fmt-shade">A</span>', tipKey: 'fmtShadeTip' },
+      ].forEach(({ cmd, tag, html, tipKey }) => {
+        const fb = document.createElement('button');
+        fb.type = 'button';
+        fb.className = 'hs-fmt-btn';
+        fb.innerHTML = html;
+        fb.title = t(tipKey);
+        fb.addEventListener('mousedown', (ev) => ev.preventDefault());
+        fb.addEventListener('click', () => {
+          if (tag) {
+            toggleInlineTag(noteArea, tag);
+          } else {
+            noteArea.focus();
+            try {
+              document.execCommand(cmd, false);
+            } catch (e) {
+              /* 忽略 */
+            }
+          }
+          saveItemNoteNow();
+        });
+        fmtBar.appendChild(fb);
+      });
+
+      noteArea.addEventListener('paste', (ev) => {
+        ev.preventDefault();
+        const plain = (ev.clipboardData || window.clipboardData)?.getData('text/plain') || '';
+        document.execCommand('insertText', false, plain);
+      });
+      noteArea.addEventListener('input', () => {
+        clearTimeout(noteSaveTimers.get(item.id));
+        noteSaveTimers.set(item.id, setTimeout(saveItemNoteNow, 300));
+      });
+      noteArea.addEventListener('blur', saveItemNoteNow);
+
+      const footer = document.createElement('div');
+      footer.className = 'hs-card-footer';
+
+      const swatches = document.createElement('div');
+      swatches.className = 'hs-mini-swatches';
+      LIGHT_COLORS.forEach((lc, idx) => {
+        const dc = DARK_COLORS[idx];
+        const dot = document.createElement('button');
+        dot.className = 'hs-mini-dot' + (item.lightColor === lc ? ' hs-selected' : '');
+        dot.style.background = isDark ? dc : lc;
+        dot.title = t('changeColorTip');
+        dot.addEventListener('click', () => {
+          const target = findHighlightRecord(item.id);
+          if (!target) return;
+          target.lightColor = lc;
+          target.darkColor = dc;
+          target.updatedAt = Date.now();
+          updateGroupVisuals(item.id, { lightColor: lc, darkColor: dc });
+          persistData();
+          refreshSidebarUI();
+        });
+        swatches.appendChild(dot);
+      });
+
+      const meta = document.createElement('div');
+      meta.className = 'hs-card-meta';
+      const timeSpan = document.createElement('span');
+      timeSpan.textContent = formatShortTime(item.updatedAt || item.createdAt);
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'hs-text-btn hs-danger';
+      delBtn.textContent = t('deleteBtn');
+      delBtn.addEventListener('click', () => {
+        deleteHighlightById(item.id);
+      });
+
+      meta.appendChild(timeSpan);
+      meta.appendChild(delBtn);
+
+      footer.appendChild(swatches);
+      footer.appendChild(meta);
+
+      bodyDiv.appendChild(fmtBar);
+      bodyDiv.appendChild(noteArea);
+      bodyDiv.appendChild(footer);
+
+      card.appendChild(quote);
+      card.appendChild(bodyDiv);
+      container.appendChild(card);
+
+      if (focusHighlightId === item.id) {
+        requestAnimationFrame(() => {
+          card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          noteArea.focus();
+        });
+      }
+    });
+  }
+
+  function renderAllPagesTab(container, allPages) {
+    const searchInput = document.createElement('input');
+    searchInput.className = 'hs-search';
+    searchInput.type = 'search';
+    searchInput.placeholder = t('searchPlaceholder');
+    searchInput.value = sidebarSearchQuery;
+    searchInput.addEventListener('input', () => {
+      sidebarSearchQuery = searchInput.value;
+      renderAllPagesList(listWrap, allPages, sidebarSearchQuery);
+    });
+    container.appendChild(searchInput);
+
+    const listWrap = document.createElement('div');
+    listWrap.style.display = 'flex';
+    listWrap.style.flexDirection = 'column';
+    listWrap.style.gap = '10px';
+    container.appendChild(listWrap);
+
+    renderAllPagesList(listWrap, allPages, sidebarSearchQuery);
+  }
+
+  function renderAllPagesList(listWrap, allPages, query) {
+    listWrap.innerHTML = '';
+    const q = (query || '').trim().toLowerCase();
+
+    const filtered = allPages
+      .filter((p) => {
+        if (!q) return true;
+        if ((p.title || '').toLowerCase().includes(q)) return true;
+        if ((p.url || '').toLowerCase().includes(q)) return true;
+        if ((p.pageNote || '').toLowerCase().includes(q)) return true;
+        return (p.highlights || []).some(
+          (h) => (h.text || '').toLowerCase().includes(q) || noteToPlainText(h.note).toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'hs-empty';
+      empty.textContent = q ? t('emptySearch') : t('emptyAllPages');
+      listWrap.appendChild(empty);
+      return;
+    }
+
+    filtered.forEach((p) => {
+      const card = document.createElement('div');
+      card.className = 'hs-page-item';
+
+      const link = document.createElement('a');
+      link.className = 'hs-page-item-title';
+      link.href = p.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = p.title || p.url;
+
+      const urlLine = document.createElement('div');
+      urlLine.className = 'hs-page-item-url';
+      urlLine.textContent = p.url;
+
+      const hlCount = (p.highlights || []).length;
+      const noteCount =
+        (p.highlights || []).filter((h) => h.note && h.note.trim()).length +
+        (p.pageNote && p.pageNote.trim() ? 1 : 0);
+
+      const footer = document.createElement('div');
+      footer.className = 'hs-card-footer';
+      footer.innerHTML = `<span class="hs-card-meta">${t('pageStatsLine', { hl: hlCount, notes: noteCount, time: formatShortTime(p.updatedAt) })}</span>`;
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'hs-text-btn hs-danger';
+      delBtn.textContent = t('deletePageBtn');
+      delBtn.addEventListener('click', () => {
+        if (p.url === currentPageUrl) {
+          clearDomHighlightsOnly();
+        }
+        delete hyliterData.pages[p.url];
+        persistData();
+        refreshSidebarUI();
+      });
+      footer.appendChild(delBtn);
+
+      card.appendChild(link);
+      card.appendChild(urlLine);
+
+      const sampleNote =
+        (p.pageNote && p.pageNote.trim()) ||
+        noteToPlainText((p.highlights || []).find((h) => noteToPlainText(h.note).trim())?.note) ||
+        (p.highlights || [])[0]?.text;
+      if (sampleNote) {
+        const preview = document.createElement('div');
+        preview.className = 'hs-page-preview';
+        preview.textContent = sampleNote;
+        card.appendChild(preview);
+      }
+
+      card.appendChild(footer);
+      listWrap.appendChild(card);
+    });
   }
 
   /* ============ 键盘快捷键 ============ */
@@ -918,8 +2936,26 @@
   function onDocKeyDown(e) {
     if (!enabled) return;
 
-    // 全局撤销上一次高亮：Ctrl/Cmd+Z。不要求面板处于打开状态。
-    // 只有在“确实存在可撤销的高亮”时才拦截按键，避免影响网页本身的撤销功能
+    if (e.key === 'Escape' && notePopoverEl) {
+      e.preventDefault();
+      hideNotePopover();
+      return;
+    }
+
+    if (e.key === 'Escape' && sidebarOpen && !panelEl) {
+      closeSidebar();
+      return;
+    }
+
+    // Alt+Shift+N 打开/收起笔记侧边栏
+    if (e.altKey && e.shiftKey && (e.key === 'n' || e.key === 'N')) {
+      if (!eventPath(e).some(isEditableTarget)) {
+        e.preventDefault();
+        toggleSidebar();
+        return;
+      }
+    }
+
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
       if (eventPath(e).some(isEditableTarget)) return;
       if (highlightHistory.length === 0) return;
@@ -928,10 +2964,10 @@
       return;
     }
 
-    if (!panelEl) return; // 以下快捷键仅在面板打开时生效
+    if (!panelEl) return;
 
     if (e.key === 'Escape') {
-      e.preventDefault(); // 先关闭插件面板，避免同时触发宿主 auto popover 的原生关闭。
+      e.preventDefault();
       hidePanel();
       clearSelection();
       return;
@@ -941,6 +2977,8 @@
       const idx = Number(e.key) - 1;
       if (savedSelection && !eventPath(e).some(isEditableTarget)) {
         e.preventDefault();
+        lastColorIndex = idx;
+        chrome.storage.local.set({ [LAST_COLOR_KEY]: idx }).catch(() => {});
         highlightSelection(savedSelection, LIGHT_COLORS[idx], DARK_COLORS[idx]);
         hidePanel();
         clearSelection();
@@ -948,10 +2986,7 @@
     }
   }
 
-  /* ============ 事件绑定 ============ */
-  // 注：chrome.storage.local 仅用于保存“插件开启/暂停”这一个偏好开关；
-  // 高亮标记本身依然只存在于当前 DOM 中，不做任何持久化，
-  // 关闭或刷新页面后高亮自然消失。
+  /* ============ 事件绑定与存储同步 ============ */
 
   function bindRootEvents(root) {
     if (boundRoots.has(root)) return;
@@ -961,22 +2996,20 @@
       handledEvents.add(e);
       handler(e);
     };
-    // closed root 的完整 composedPath 仅在 root 内可见；让最内层监听器先处理，
-    // 同一个冒泡事件到达外层 root / document 时不再重复执行。
     root.addEventListener('mouseover', oncePerEvent(onDocMouseOver));
     root.addEventListener('keydown', oncePerEvent(onDocKeyDown));
     root.addEventListener('mouseup', oncePerEvent(onRootMouseUp));
     root.addEventListener('mousedown', oncePerEvent(onRootMouseDown));
+    root.addEventListener('click', oncePerEvent(onRootClick));
   }
 
   document.addEventListener('mouseout', onDocMouseOut);
   document.addEventListener('mousemove', onDocMouseMove);
 
   function onRootMouseUp(e) {
-    if (eventIncludes(e, panelEl) || eventIncludes(e, unmarkBtn)) return;
+    if (eventPath(e).some(isSidebarNode)) return;
+    if (eventIncludes(e, panelEl) || eventIncludes(e, hoverBar) || eventIncludes(e, notePopoverEl)) return;
     if (!enabled) return;
-    // 只响应鼠标左键；e.detail 为本次点击序列的连续次数：
-    // 1 = 单击拖拽选中，2/3 = 双击选词、三击选段等——这些情况不弹出面板
     if (e.button !== 0 || e.detail !== 1) return;
     setTimeout(showPanelForSelection, 0);
   }
@@ -985,10 +3018,17 @@
     if (panelEl && !eventIncludes(e, panelEl)) {
       hidePanel();
     }
+    if (notePopoverEl && !notePopoverPinState.pinned && !notePopoverEditing && !eventIncludes(e, notePopoverEl)) {
+      const clickedSameMark = eventPath(e).some(
+        (node) =>
+          node.nodeType === Node.ELEMENT_NODE &&
+          node.classList.contains(HL_CLASS) &&
+          node.dataset.twhGroup === notePopoverGroupId
+      );
+      if (!clickedSameMark) hideNotePopover();
+    }
   }
 
-  // 按需发现动态创建的 root（包括已有宿主后来 attachShadow 的情况），
-  // 不劫持页面的 attachShadow，也不需要持续轮询整页。
   document.addEventListener('mousedown', () => { if (enabled) discoverRoots(); }, true);
   document.addEventListener('keydown', (e) => {
     if (enabled && (panelEl || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z'))) discoverRoots();
@@ -997,14 +3037,180 @@
 
   window.addEventListener(
     'scroll',
-    () => {
+    (e) => {
+      if (notePopoverEl && eventIncludes(e, notePopoverEl)) return;
       hidePanel();
-      hideUnmarkButton();
+      hideHoverBar();
+      if (!notePopoverPinState.pinned && !notePopoverEditing) hideNotePopover();
     },
     true
   );
   window.addEventListener('resize', () => {
     hidePanel();
-    hideUnmarkButton();
+    hideHoverBar();
+    if (notePopoverEl && (notePopoverPinState.pinned || notePopoverEditing)) {
+      const rect = notePopoverEl.getBoundingClientRect();
+      const pos = clampPopoverPosition(rect.left, rect.top, notePopoverEl.offsetWidth, notePopoverEl.offsetHeight);
+      notePopoverEl.style.left = `${pos.left}px`;
+      notePopoverEl.style.top = `${pos.top}px`;
+    } else {
+      hideNotePopover();
+    }
   });
+
+  // 监听 SPA 路由切换，自动切换并恢复对应 URL 的高亮与笔记
+  function handleUrlChange() {
+    const nextUrl = normalizePageUrl(location.href);
+    if (nextUrl === currentPageUrl) return;
+    currentPageUrl = nextUrl;
+    hidePanel();
+    hideHoverBar();
+    hideNotePopover();
+    restorePageHighlights({ resetExisting: true });
+  }
+
+  window.addEventListener('popstate', handleUrlChange);
+  setInterval(handleUrlChange, 1000);
+  const origPushState = history.pushState;
+  history.pushState = function (...args) {
+    const ret = origPushState.apply(this, args);
+    setTimeout(handleUrlChange, 120);
+    return ret;
+  };
+  const origReplaceState = history.replaceState;
+  history.replaceState = function (...args) {
+    const ret = origReplaceState.apply(this, args);
+    setTimeout(handleUrlChange, 120);
+    return ret;
+  };
+
+  // 接收来自 background.js 右键菜单的侧边栏开关指令
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message && message.type === 'HYLITER_TOGGLE_SIDEBAR') {
+      toggleSidebar();
+      sendResponse({ ok: true, open: sidebarOpen });
+    }
+    return false;
+  });
+
+  // 监听本地存储变化：开关状态同步 & WebDAV 恢复/跨标签页数据同步
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+
+    if (changes[ENABLED_KEY]) {
+      enabled = changes[ENABLED_KEY].newValue;
+      if (!enabled) {
+        hidePanel();
+        hideHoverBar();
+        hideNotePopover();
+        closeSidebar();
+      }
+      updateFabVisibility();
+    }
+
+    if (changes[TEMP_ONLY_KEY]) {
+      tempOnly = !!changes[TEMP_ONLY_KEY].newValue;
+      if (tempOnly) {
+        hidePanel();
+        hideHoverBar();
+        hideNotePopover();
+        closeSidebar();
+        updateFabVisibility();
+      } else {
+        restorePageHighlights({ resetExisting: false });
+        updateFabVisibility();
+      }
+    }
+
+    if (changes[DATA_KEY] && !isWritingLocalStorage) {
+      const next = changes[DATA_KEY].newValue;
+      hyliterData = next && next.pages ? next : { version: 1, updatedAt: Date.now(), pages: {} };
+      restorePageHighlights({ resetExisting: true });
+    }
+
+    if (changes[POPOVER_PIN_KEY]) {
+      const nextPin = changes[POPOVER_PIN_KEY].newValue;
+      notePopoverPinState = nextPin && typeof nextPin === 'object'
+        ? { pinned: !!nextPin.pinned, left: nextPin.left ?? null, top: nextPin.top ?? null }
+        : { pinned: false, left: null, top: null };
+      if (notePopoverEl) {
+        const pinBtnEl = notePopoverEl.querySelector('.twh-note-popover-pin');
+        if (pinBtnEl) {
+          pinBtnEl.classList.toggle('twh-pin-active', notePopoverPinState.pinned);
+          pinBtnEl.title = notePopoverPinState.pinned ? t('popoverUnpinTip') : t('popoverPinTip');
+        }
+      }
+    }
+
+    if (changes[LANG_KEY]) {
+      currentLang = typeof HyliterI18n !== 'undefined'
+        ? HyliterI18n.normalizeLang(changes[LANG_KEY].newValue)
+        : 'zh-CN';
+      refreshSidebarUI();
+      if (notePopoverEl) {
+        const titleLabel = notePopoverEl.querySelector('.twh-note-popover-title span:nth-child(2)');
+        if (titleLabel) titleLabel.textContent = t('popoverNoteTitle');
+        const pinBtnEl = notePopoverEl.querySelector('.twh-note-popover-pin');
+        if (pinBtnEl) pinBtnEl.title = notePopoverPinState.pinned ? t('popoverUnpinTip') : t('popoverPinTip');
+        const editBtnEl = notePopoverEl.querySelector('.twh-note-popover-edit');
+        if (editBtnEl) {
+          editBtnEl.textContent = t('popoverEdit');
+          editBtnEl.title = t('popoverEditTip');
+        }
+        const closeBtnEl = notePopoverEl.querySelector('.twh-note-popover-close');
+        if (closeBtnEl) closeBtnEl.title = t('popoverCloseTip');
+        const rtEl = notePopoverEl.querySelector('.twh-note-popover-richtext');
+        if (rtEl) rtEl.dataset.placeholder = t('notePlaceholder');
+        const dotEl = notePopoverEl.querySelector('.twh-note-popover-dot');
+        if (dotEl) dotEl.title = t('changeColorTip');
+        const fmtMap = { bold: 'fmtBoldTip', italic: 'fmtItalicTip', underline: 'fmtUnderlineTip', wavy: 'fmtWavyTip', strikeThrough: 'fmtStrikeTip', shade: 'fmtShadeTip' };
+        notePopoverEl.querySelectorAll('.twh-note-fmt-btn').forEach((fb) => {
+          if (fmtMap[fb.dataset.fmtCmd]) fb.title = t(fmtMap[fb.dataset.fmtCmd]);
+        });
+        const hintEl = notePopoverEl.querySelector('.twh-note-popover-hint');
+        if (hintEl) hintEl.textContent = t('popoverSaveHint');
+        const cancelEl = notePopoverEl.querySelector('.twh-note-popover-cancel');
+        if (cancelEl) cancelEl.textContent = t('popoverCancel');
+        const saveEl = notePopoverEl.querySelector('.twh-note-popover-save');
+        if (saveEl) saveEl.textContent = t('popoverSave');
+      }
+    }
+  });
+
+  // 初始化加载开关状态、上次颜色偏好与本地持久化高亮/笔记数据
+  chrome.storage.local.get(
+    {
+      [ENABLED_KEY]: true,
+      [TEMP_ONLY_KEY]: false,
+      [LAST_COLOR_KEY]: 2,
+      [DATA_KEY]: null,
+      [LANG_KEY]: 'zh-CN',
+      [POPOVER_PIN_KEY]: null,
+    },
+    (res) => {
+      tempOnly = !!res[TEMP_ONLY_KEY];
+      if (res[POPOVER_PIN_KEY] && typeof res[POPOVER_PIN_KEY] === 'object') {
+        notePopoverPinState = {
+          pinned: !!res[POPOVER_PIN_KEY].pinned,
+          left: typeof res[POPOVER_PIN_KEY].left === 'number' ? res[POPOVER_PIN_KEY].left : null,
+          top: typeof res[POPOVER_PIN_KEY].top === 'number' ? res[POPOVER_PIN_KEY].top : null,
+        };
+      }
+      enabled = res[ENABLED_KEY];
+      if (typeof HyliterI18n !== 'undefined') {
+        currentLang = HyliterI18n.normalizeLang(res[LANG_KEY]);
+      }
+      if (typeof res[LAST_COLOR_KEY] === 'number') {
+        lastColorIndex = res[LAST_COLOR_KEY];
+      }
+      if (res[DATA_KEY] && res[DATA_KEY].pages) {
+        hyliterData = res[DATA_KEY];
+      }
+      if (!enabled) {
+        hidePanel();
+        hideHoverBar();
+      }
+      scheduleInitialRestore();
+    }
+  );
 })();

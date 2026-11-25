@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Hyliter - Lightweight Web Highlighter ",
-  "version": "1.2.0",
-  "description": "Simple and lightweight highlighter for temporary highlighting of text on web pages.",
+  "name": "Hyliter - Lightweight Web Highlighter",
+  "version": "2.0.0",
+  "description": "Lightweight web highlighter with persistent local storage, sidebar notes, and WebDAV backup & restore.",
   "icons": {
     "16": "ico16.png",
     "48": "ico48.png",
@@ -13,9 +13,22 @@
       "16": "ico16.png",
       "48": "ico48.png",
       "128": "ico128.png"
-    }
+    },
+    "default_title": "Hyliter（左键开启/暂停，右键打开侧边栏与设置）"
   },
-  "permissions": ["storage"],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "permissions": [
+    "storage",
+    "contextMenus",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
@@ -29,7 +42,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "js": ["i18n.js", "content.js"],
       "css": ["content.css"],
       "run_at": "document_idle"
     }
