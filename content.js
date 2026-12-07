@@ -47,6 +47,35 @@
     const tpl = document.createElement('template');
     tpl.innerHTML = input;
 
+    const serializeChildren = (childNodes) => {
+      let result = '';
+      let prevWasBlock = false;
+      for (const node of childNodes) {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const tag = node.tagName.toUpperCase();
+          if (tag === 'DIV' || tag === 'P') {
+            if (result && !prevWasBlock && !result.endsWith('<br>')) {
+              result += '<br>';
+            }
+            const inner = serializeChildren(node.childNodes);
+            if (!inner || inner === '<br>') {
+              result += '<br>';
+            } else {
+              result += inner.endsWith('<br>') ? inner : inner + '<br>';
+            }
+            prevWasBlock = true;
+            continue;
+          }
+        }
+        const piece = serializeNode(node);
+        if (piece) {
+          result += piece;
+          prevWasBlock = false;
+        }
+      }
+      return result;
+    };
+
     const serializeNode = (node) => {
       if (node.nodeType === Node.TEXT_NODE) {
         return escapeHtml(node.nodeValue).replace(/\r?\n/g, '<br>');
@@ -54,21 +83,17 @@
       if (node.nodeType !== Node.ELEMENT_NODE) return '';
       const tag = node.tagName.toUpperCase();
       if (tag === 'BR') return '<br>';
-      const inner = [...node.childNodes].map(serializeNode).join('');
+      const inner = serializeChildren(node.childNodes);
       if (tag === 'B' || tag === 'STRONG') return inner ? `<b>${inner}</b>` : '';
       if (tag === 'I' || tag === 'EM') return inner ? `<i>${inner}</i>` : '';
       if (tag === 'U') return inner ? `<u>${inner}</u>` : '';
       if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') return inner ? `<s>${inner}</s>` : '';
       if (tag === 'INS') return inner ? `<ins>${inner}</ins>` : '';
       if (tag === 'MARK') return inner ? `<mark>${inner}</mark>` : '';
-      if (tag === 'DIV' || tag === 'P') {
-        if (!inner) return '<br>';
-        return inner.endsWith('<br>') ? inner : inner + '<br>';
-      }
       return inner;
     };
 
-    let out = [...tpl.content.childNodes].map(serializeNode).join('');
+    let out = serializeChildren(tpl.content.childNodes);
     out = out.replace(/(<br>)+$/i, '');
     return noteToPlainText(out).trim() ? out : '';
   }
@@ -2087,6 +2112,7 @@
       padding: 12px 14px;
       border-bottom: 1px solid var(--border);
       gap: 8px;
+      flex-shrink: 0;
     }
     .hs-title-wrap {
       display: flex;
@@ -2147,6 +2173,7 @@
       padding: 8px 14px 0;
       gap: 6px;
       border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
     }
     .hs-tab {
       flex: 1;
@@ -2167,11 +2194,15 @@
 
     .hs-body {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
       padding: 12px 14px 20px;
       display: flex;
       flex-direction: column;
       gap: 12px;
+    }
+    .hs-body > * {
+      flex-shrink: 0;
     }
 
     .hs-page-note-box {
@@ -2316,6 +2347,7 @@
       overflow: hidden;
       display: flex;
       flex-direction: column;
+      flex-shrink: 0;
     }
     .hs-card.hs-focused {
       border-color: var(--text);
@@ -2394,6 +2426,7 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
+      flex-shrink: 0;
     }
     .hs-page-item-title {
       font-size: 13px;
