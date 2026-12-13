@@ -15,6 +15,7 @@
   const TEMP_ONLY_KEY = 'hyliterTempOnly';
   const DATA_KEY = 'hyliterData';
   const LAST_COLOR_KEY = 'hyliterLastColorIndex';
+  const SIDEBAR_THEME_KEY = 'hyliterSidebarTheme';
   const LANG_KEY = (typeof HyliterI18n !== 'undefined' && HyliterI18n.LANG_KEY) || 'hyliterLanguage';
   let currentLang = (typeof HyliterI18n !== 'undefined' && HyliterI18n.DEFAULT_LANG) || 'zh-CN';
 
@@ -1977,6 +1978,7 @@
         spans.forEach((span) => marks.add(span));
       });
       highlightGroups.delete(groupId);
+      expandedCardIds.delete(groupId);
     }
     unwrapHighlights(marks);
   }
@@ -2018,11 +2020,13 @@
   let sidebarShadow = null;
   let sidebarOpen = false;
   let sidebarTab = 'current'; // 'current' | 'all'
+  let sidebarThemeOverride = null; // null | 'light' | 'dark'
   let sidebarFilterNotesOnly = false;
   let sidebarSearchQuery = '';
   let sidebarToastTimer = null;
   let pageNoteSaveTimer = null;
   const noteSaveTimers = new Map();
+  const expandedCardIds = new Set();
 
   const SIDEBAR_CSS = `
     :host {
@@ -2119,6 +2123,13 @@
       align-items: center;
       gap: 8px;
       min-width: 0;
+    }
+    .hs-title-icon {
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      display: block;
     }
     .hs-title {
       font-size: 14px;
@@ -2324,6 +2335,63 @@
       color: var(--text);
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
     }
+    .hs-export-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+    .hs-export-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text-muted);
+      font-size: 11.5px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .hs-export-btn:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
+    .hs-export-menu {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 5px);
+      min-width: 136px;
+      padding: 4px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 20;
+    }
+    .hs-root.hs-dark .hs-export-menu {
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    }
+    .hs-export-menu.hs-open {
+      display: flex;
+    }
+    .hs-export-item {
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-size: 12px;
+      text-align: left;
+      padding: 6px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .hs-export-item:hover {
+      background: var(--bg-subtle);
+    }
 
     .hs-search {
       width: 100%;
@@ -2340,6 +2408,11 @@
       background: var(--bg);
     }
 
+    .hs-card-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
     .hs-card {
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -2354,22 +2427,86 @@
       box-shadow: 0 0 0 1px var(--text);
     }
     .hs-quote {
-      padding: 9px 11px;
-      border-left: 4px solid #FFF2B8;
-      background: var(--bg-subtle);
+      padding: 5px 6px 5px 10px;
+      background: #FFF2B8;
+      color: var(--text);
       font-size: 12.5px;
-      line-height: 1.5;
+      line-height: 18px;
       cursor: pointer;
       word-break: break-word;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 6px;
     }
     .hs-quote:hover {
       filter: brightness(0.97);
     }
+    .hs-quote-text {
+      flex: 1;
+      min-width: 0;
+    }
+    .hs-card-toggle {
+      flex-shrink: 0;
+      width: 18px;
+      height: 18px;
+      margin-top: 0;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      opacity: 0.68;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    .hs-card-toggle:hover {
+      background: rgba(0, 0, 0, 0.08);
+      opacity: 1;
+    }
+    .hs-root.hs-dark .hs-card-toggle:hover {
+      background: rgba(255, 255, 255, 0.14);
+    }
+    .hs-card-toggle svg {
+      transition: transform 0.18s ease;
+    }
+    .hs-card-toggle.hs-expanded svg {
+      transform: rotate(180deg);
+    }
+    .hs-note-preview {
+      padding: 5px 10px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .hs-note-preview:hover {
+      background: var(--bg-subtle);
+    }
+    .hs-note-preview.hs-hidden {
+      display: none;
+    }
+    .hs-note-preview b, .hs-note-preview strong { font-weight: 700; }
+    .hs-note-preview i, .hs-note-preview em { font-style: italic; }
+    .hs-note-preview u { text-decoration: underline; text-underline-offset: 2px; }
+    .hs-note-preview s, .hs-note-preview strike { text-decoration: line-through; }
+    .hs-note-preview ins { text-decoration: underline wavy #e5484d; text-underline-offset: 2px; }
+    .hs-note-preview mark { background: rgba(255, 224, 102, 0.58); color: inherit; border-radius: 3px; padding: 0 2px; }
+    .hs-root.hs-dark .hs-note-preview mark { background: rgba(255, 212, 59, 0.32); }
     .hs-card-body {
-      padding: 8px 10px 9px;
+      padding: 5px 10px;
       display: flex;
       flex-direction: column;
       gap: 8px;
+    }
+    .hs-card-body.hs-hidden {
+      display: none;
     }
     .hs-card-footer {
       display: flex;
@@ -2485,8 +2622,8 @@
       <aside class="hs-drawer" id="hsDrawer" aria-label="Hyliter 笔记侧边栏">
         <div class="hs-header">
           <div class="hs-title-wrap">
-            <h2 class="hs-title" id="hsTitle">Hyliter 笔记</h2>
-            <span class="hs-count" id="hsHeaderCount">0</span>
+            <img class="hs-title-icon" id="hsTitleIcon" alt="Hyliter" />
+            <h2 class="hs-title" id="hsTitle">Hyliter</h2>
           </div>
           <div class="hs-header-actions">
             <button class="hs-icon-btn" id="hsBackupBtn" title="立即备份到 WebDAV">
@@ -2496,6 +2633,7 @@
                 <polyline points="9.5 14.5 12 12 14.5 14.5"></polyline>
               </svg>
             </button>
+            <button class="hs-icon-btn" id="hsThemeBtn" title="切换到深色模式"></button>
             <button class="hs-icon-btn" id="hsSettingsBtn" title="设置与 WebDAV 备份">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="3"></circle>
@@ -2521,12 +2659,20 @@
     (document.documentElement || document.body).appendChild(sidebarHost);
 
     // 绑定固定控件事件
+    const titleIconEl = sidebarShadow.getElementById('hsTitleIcon');
+    if (titleIconEl) titleIconEl.src = chrome.runtime.getURL('ico48.png');
     sidebarShadow.getElementById('hsFab').addEventListener('click', () => openSidebar());
     sidebarShadow.getElementById('hsCloseBtn').addEventListener('click', closeSidebar);
     sidebarShadow.getElementById('hsSettingsBtn').addEventListener('click', () => {
       chrome.runtime.sendMessage({ type: 'HYLITER_OPEN_OPTIONS' }).catch(() => {});
     });
     sidebarShadow.getElementById('hsBackupBtn').addEventListener('click', triggerQuickBackup);
+    sidebarShadow.getElementById('hsThemeBtn').addEventListener('click', () => {
+      const nextTheme = getEffectiveSidebarTheme() === 'dark' ? 'light' : 'dark';
+      sidebarThemeOverride = nextTheme;
+      chrome.storage.local.set({ [SIDEBAR_THEME_KEY]: nextTheme }).catch(() => {});
+      refreshSidebarUI();
+    });
     sidebarShadow.getElementById('hsTabCurrent').addEventListener('click', () => {
       sidebarTab = 'current';
       refreshSidebarUI();
@@ -2563,19 +2709,40 @@
     }
   }
 
+  function getEffectiveSidebarTheme() {
+    if (sidebarThemeOverride === 'light' || sidebarThemeOverride === 'dark') {
+      return sidebarThemeOverride;
+    }
+    return detectPageTheme();
+  }
+
+  function updateSidebarThemeBtn(isDark) {
+    if (!sidebarShadow) return;
+    const btn = sidebarShadow.getElementById('hsThemeBtn');
+    if (!btn) return;
+    btn.title = isDark ? t('sidebarSwitchLightTip') : t('sidebarSwitchDarkTip');
+    btn.setAttribute('aria-label', btn.title);
+    btn.innerHTML = isDark
+      ? `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg>`
+      : `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>`;
+  }
+
   function openSidebar({ tab = null, focusHighlightId = null } = {}) {
     if (tempOnly) return;
     ensureSidebarHost();
     if (tab) sidebarTab = tab;
     sidebarOpen = true;
+    const isDark = getEffectiveSidebarTheme() === 'dark';
     const root = sidebarShadow.querySelector('.hs-root');
-    root.classList.toggle('hs-dark', detectPageTheme() === 'dark');
+    root.classList.toggle('hs-dark', isDark);
+    updateSidebarThemeBtn(isDark);
     sidebarShadow.getElementById('hsDrawer').classList.add('hs-open');
     refreshSidebarUI(focusHighlightId);
   }
 
   function closeSidebar() {
     sidebarOpen = false;
+    expandedCardIds.clear();
     if (!sidebarShadow) return;
     sidebarShadow.getElementById('hsDrawer').classList.remove('hs-open');
     updateFabVisibility();
@@ -2613,16 +2780,17 @@
 
   function refreshSidebarUI(focusHighlightId = null) {
     ensureSidebarHost();
+    const isDark = getEffectiveSidebarTheme() === 'dark';
     const root = sidebarShadow.querySelector('.hs-root');
-    root.classList.toggle('hs-dark', detectPageTheme() === 'dark');
+    root.classList.toggle('hs-dark', isDark);
+    updateSidebarThemeBtn(isDark);
 
     const page = getPageRecord(currentPageUrl, false);
     const hlList = (page && Array.isArray(page.highlights)) ? page.highlights : [];
     const allPages = Object.values((hyliterData && hyliterData.pages) || {});
 
-    sidebarShadow.getElementById('hsHeaderCount').textContent = String(hlList.length);
     const titleEl = sidebarShadow.getElementById('hsTitle');
-    if (titleEl) titleEl.textContent = t('sidebarTitle');
+    if (titleEl) titleEl.textContent = 'Hyliter';
     const drawerEl = sidebarShadow.getElementById('hsDrawer');
     if (drawerEl) drawerEl.setAttribute('aria-label', t('sidebarTitle'));
     sidebarShadow.getElementById('hsFab').title = t('sidebarFabTip');
@@ -2683,13 +2851,75 @@
     pageNoteInput.addEventListener('blur', savePageNoteNow);
     container.appendChild(pageNoteBox);
 
-    // 2. 筛选栏
+    // 2. 筛选栏与导出按钮
+    const exportCurrentPageTxt = (includeNotes) => {
+      const latestPage = getPageRecord(currentPageUrl, false) || page;
+      const latestHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
+      const pageNoteText = (latestPage && latestPage.pageNote || '').trim();
+
+      if (!latestHighlights.length && !(includeNotes && pageNoteText)) {
+        showSidebarToast(t('exportEmptyToast'), 'err');
+        return;
+      }
+
+      const pageTitle = (document.title || (latestPage && latestPage.title) || 'Hyliter').trim();
+      const lines = [pageTitle, currentPageUrl, ''];
+
+      if (includeNotes && pageNoteText) {
+        lines.push(`[${t('pageNoteLabel')}]`);
+        lines.push(pageNoteText);
+        lines.push('');
+      }
+
+      latestHighlights.forEach((h) => {
+        const hlText = String(h.text || '').trim();
+        lines.push(hlText);
+        if (includeNotes) {
+          const noteText = noteToPlainText(h.note).trim();
+          if (noteText) {
+            lines.push(noteText);
+          }
+        }
+        lines.push('');
+      });
+
+      const content = lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
+      const safeTitle = pageTitle.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || 'hyliter';
+      const suffix = includeNotes ? t('exportHighlightsAndNotes') : t('exportHighlightsOnly');
+      const filename = `${safeTitle}-${suffix}.txt`;
+
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showSidebarToast(t('exportSuccessToast'), 'ok');
+    };
+
     const toolbar = document.createElement('div');
     toolbar.className = 'hs-toolbar';
     toolbar.innerHTML = `
       <div class="hs-filter-group">
         <button class="hs-filter-btn ${!sidebarFilterNotesOnly ? 'hs-active' : ''}" data-filter="all">${t('filterAll', { n: hlList.length })}</button>
         <button class="hs-filter-btn ${sidebarFilterNotesOnly ? 'hs-active' : ''}" data-filter="notes">${t('filterNotesOnly', { n: hlList.filter((h) => h.note && h.note.trim()).length })}</button>
+      </div>
+      <div class="hs-export-wrap">
+        <button type="button" class="hs-export-btn" id="hsExportBtn" title="${t('exportBtnTip')}" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span>${t('exportBtn')}</span>
+        </button>
+        <div class="hs-export-menu" id="hsExportMenu" role="menu">
+          <button type="button" class="hs-export-item" data-export-mode="highlights" role="menuitem">${t('exportHighlightsOnly')}</button>
+          <button type="button" class="hs-export-item" data-export-mode="both" role="menuitem">${t('exportHighlightsAndNotes')}</button>
+        </div>
       </div>
     `;
     toolbar.querySelectorAll('[data-filter]').forEach((btn) => {
@@ -2698,6 +2928,40 @@
         refreshSidebarUI();
       });
     });
+
+    const exportBtn = toolbar.querySelector('#hsExportBtn');
+    const exportMenu = toolbar.querySelector('#hsExportMenu');
+    const closeExportMenu = () => {
+      exportMenu.classList.remove('hs-open');
+      exportBtn.setAttribute('aria-expanded', 'false');
+    };
+    exportBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const willOpen = !exportMenu.classList.contains('hs-open');
+      exportMenu.classList.toggle('hs-open', willOpen);
+      exportBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+    exportMenu.querySelectorAll('[data-export-mode]').forEach((itemBtn) => {
+      itemBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const includeNotes = itemBtn.dataset.exportMode === 'both';
+        closeExportMenu();
+        exportCurrentPageTxt(includeNotes);
+      });
+    });
+    const onOutsideClick = (ev) => {
+      if (!exportMenu.isConnected) {
+        document.removeEventListener('click', onOutsideClick);
+        return;
+      }
+      if (!exportMenu.classList.contains('hs-open')) return;
+      const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+      if (!path.includes(exportBtn) && !path.includes(exportMenu)) {
+        closeExportMenu();
+      }
+    };
+    document.addEventListener('click', onOutsideClick);
+
     container.appendChild(toolbar);
 
     // 3. 高亮与批注卡片列表
@@ -2715,22 +2979,45 @@
       return;
     }
 
-    const isDark = detectPageTheme() === 'dark';
+    const isDark = getEffectiveSidebarTheme() === 'dark';
+
+    const cardList = document.createElement('div');
+    cardList.className = 'hs-card-list';
+    container.appendChild(cardList);
 
     visibleList.forEach((item) => {
+      if (focusHighlightId === item.id) {
+        expandedCardIds.add(item.id);
+      }
+
       const card = document.createElement('div');
       card.className = 'hs-card' + (focusHighlightId === item.id ? ' hs-focused' : '');
 
       const quote = document.createElement('div');
       quote.className = 'hs-quote';
-      quote.style.borderLeftColor = isDark ? (item.darkColor || DARK_COLORS[2]) : (item.lightColor || LIGHT_COLORS[2]);
-      quote.textContent = item.text;
+      quote.style.background = isDark ? (item.darkColor || DARK_COLORS[2]) : (item.lightColor || LIGHT_COLORS[2]);
       quote.title = t('quoteScrollTip');
       quote.addEventListener('click', () => {
         if (!scrollToHighlight(item.id)) {
           showSidebarToast(t('quoteNotFoundToast'), 'err');
         }
       });
+
+      const quoteText = document.createElement('span');
+      quoteText.className = 'hs-quote-text';
+      quoteText.textContent = item.text;
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'hs-card-toggle';
+      toggleBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
+
+      quote.appendChild(quoteText);
+      quote.appendChild(toggleBtn);
+
+      const notePreview = document.createElement('div');
+      notePreview.className = 'hs-note-preview';
+      notePreview.title = t('notePreviewClickTip');
 
       const bodyDiv = document.createElement('div');
       bodyDiv.className = 'hs-card-body';
@@ -2844,9 +3131,58 @@
       bodyDiv.appendChild(noteArea);
       bodyDiv.appendChild(footer);
 
+      const syncCardExpansion = () => {
+        const expanded = expandedCardIds.has(item.id);
+        const latestRec = findHighlightRecord(item.id) || item;
+        const latestNote = latestRec.note || '';
+        const hasNote = !!noteToPlainText(latestNote).trim();
+
+        toggleBtn.classList.toggle('hs-expanded', expanded);
+        toggleBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        toggleBtn.title = expanded ? t('cardCollapseTip') : t('cardExpandTip');
+
+        if (expanded) {
+          notePreview.classList.add('hs-hidden');
+          bodyDiv.classList.remove('hs-hidden');
+        } else {
+          bodyDiv.classList.add('hs-hidden');
+          if (hasNote) {
+            renderNoteIntoElement(notePreview, latestNote);
+            notePreview.classList.remove('hs-hidden');
+          } else {
+            notePreview.innerHTML = '';
+            notePreview.classList.add('hs-hidden');
+          }
+        }
+      };
+
+      toggleBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (expandedCardIds.has(item.id)) {
+          saveItemNoteNow();
+          expandedCardIds.delete(item.id);
+        } else {
+          expandedCardIds.add(item.id);
+        }
+        syncCardExpansion();
+      });
+
+      notePreview.addEventListener('click', () => {
+        const sel = (sidebarShadow && typeof sidebarShadow.getSelection === 'function')
+          ? sidebarShadow.getSelection()
+          : window.getSelection();
+        if (sel && !sel.isCollapsed) return;
+        expandedCardIds.add(item.id);
+        syncCardExpansion();
+        requestAnimationFrame(() => noteArea.focus());
+      });
+
+      syncCardExpansion();
+
       card.appendChild(quote);
+      card.appendChild(notePreview);
       card.appendChild(bodyDiv);
-      container.appendChild(card);
+      cardList.appendChild(card);
 
       if (focusHighlightId === item.id) {
         requestAnimationFrame(() => {
@@ -3175,6 +3511,14 @@
       }
     }
 
+    if (changes[SIDEBAR_THEME_KEY]) {
+      const nextTheme = changes[SIDEBAR_THEME_KEY].newValue;
+      sidebarThemeOverride = (nextTheme === 'light' || nextTheme === 'dark') ? nextTheme : null;
+      if (sidebarHost && sidebarHost.isConnected) {
+        refreshSidebarUI();
+      }
+    }
+
     if (changes[LANG_KEY]) {
       currentLang = typeof HyliterI18n !== 'undefined'
         ? HyliterI18n.normalizeLang(changes[LANG_KEY].newValue)
@@ -3219,9 +3563,13 @@
       [DATA_KEY]: null,
       [LANG_KEY]: 'zh-CN',
       [POPOVER_PIN_KEY]: null,
+      [SIDEBAR_THEME_KEY]: null,
     },
     (res) => {
       tempOnly = !!res[TEMP_ONLY_KEY];
+      if (res[SIDEBAR_THEME_KEY] === 'light' || res[SIDEBAR_THEME_KEY] === 'dark') {
+        sidebarThemeOverride = res[SIDEBAR_THEME_KEY];
+      }
       if (res[POPOVER_PIN_KEY] && typeof res[POPOVER_PIN_KEY] === 'object') {
         notePopoverPinState = {
           pinned: !!res[POPOVER_PIN_KEY].pinned,
