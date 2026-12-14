@@ -255,7 +255,50 @@
     return lower.includes('localhost') || lower.includes('127.0.0.1');
   }
 
-  async function callAiChat({ provider, config, systemPrompt, userContent, maxTokens, timeoutMs = 90000 }) {
+  function extractMessageText(choice, allowReasoningFallback = false) {
+    if (!choice || typeof choice !== 'object') return '';
+    const msg = choice.message || {};
+    const rawContent = msg.content;
+
+    if (typeof rawContent === 'string' && rawContent.trim()) {
+      return rawContent.trim();
+    }
+    if (Array.isArray(rawContent)) {
+      const joined = rawContent
+        .map((part) => {
+          if (typeof part === 'string') return part;
+          if (part && typeof part === 'object') {
+            if (typeof part.text === 'string') return part.text;
+            if (typeof part.content === 'string') return part.content;
+          }
+          return '';
+        })
+        .join('')
+        .trim();
+      if (joined) return joined;
+    }
+    if (typeof choice.text === 'string' && choice.text.trim()) {
+      return choice.text.trim();
+    }
+    if (allowReasoningFallback) {
+      const reasoning = msg.reasoning_content || msg.reasoning;
+      if (typeof reasoning === 'string' && reasoning.trim()) {
+        return reasoning.trim();
+      }
+    }
+    return '';
+  }
+
+  async function callAiChat({
+    provider,
+    config,
+    systemPrompt,
+    userContent,
+    maxTokens,
+    temperature = 0.3,
+    allowReasoningFallback = false,
+    timeoutMs = 90000,
+  }) {
     const provKey = PROVIDER_DEFAULTS[provider] ? provider : 'gemini';
     const defaults = PROVIDER_DEFAULTS[provKey];
     const baseUrl = String((config && config.baseUrl) || defaults.baseUrl || '').trim();
@@ -287,8 +330,11 @@
         { role: 'system', content: String(systemPrompt || DEFAULT_PROMPT) },
         { role: 'user', content: String(userContent || '') },
       ],
-      temperature: 0.3,
+      stream: false,
     };
+    if (typeof temperature === 'number') {
+      payload.temperature = temperature;
+    }
     if (typeof maxTokens === 'number' && maxTokens > 0) {
       payload.max_tokens = maxTokens;
     }
@@ -323,12 +369,42 @@
       throw new Error(detail ? `API Error (${res.status}): ${detail}` : `API Error (${res.status})`);
     }
 
-    const data = await res.json();
-    const content = data?.choices?.[0]?.message?.content;
-    if (!content || !String(content).trim()) {
+    let data;
+    try {
+      data = await res.json();
+    } catch (e) {
+      throw new Error('Invalid JSON response from AI endpoint. Please check your Base URL.');
+    }
+
+    if (data && data.error) {
+      const errMsg = typeof data.error === 'string'
+        ? data.error
+        : (data.error.message || data.error.type || JSON.stringify(data.error));
+      throw new Error(`API Error: ${errMsg}`);
+    }
+
+    if (!Array.isArray(data?.choices) || data.choices.length === 0) {
+      const altMsg = data?.message || data?.msg || '';
+      throw new Error(
+        altMsg
+          ? `API Error: ${altMsg}`
+          : 'Unexpected API response format (missing choices). Please check your Base URL.'
+      );
+    }
+
+    const firstChoice = data.choices[0];
+    const content = extractMessageText(firstChoice, allowReasoningFallback);
+    if (!content) {
+      const finishReason = firstChoice?.finish_reason;
+      if (finishReason === 'length') {
+        throw new Error('AI returned an empty response (output truncated by max_tokens limit).');
+      }
+      if (finishReason === 'content_filter') {
+        throw new Error('AI response was blocked by content filter.');
+      }
       throw new Error('AI returned an empty response.');
     }
-    return String(content).trim();
+    return content;
   }
 
   async function testAiConnection(provider, config) {
@@ -337,8 +413,9 @@
       config,
       systemPrompt: 'You are a helpful assistant.',
       userContent: 'Reply with OK.',
-      maxTokens: 16,
-      timeoutMs: 20000,
+      temperature: null,
+      allowReasoningFallback: true,
+      timeoutMs: 25000,
     });
     return { ok: true };
   }
