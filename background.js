@@ -4,7 +4,7 @@
 // 2. 在工具栏图标右键菜单中提供侧边栏、设置与快速备份入口，并随界面语言实时更新文案。
 // 3. 代理执行 WebDAV 网络请求。
 
-importScripts('i18n.js', 'webdav.js');
+importScripts('i18n.js', 'webdav.js', 'ai.js');
 
 const STORAGE_KEY = 'hyliterEnabled';
 const TEMP_ONLY_KEY = 'hyliterTempOnly';
@@ -330,6 +330,103 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         strategy,
         pageCount: Object.keys(nextData.pages || {}).length,
       });
+    })().catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message.type === 'HYLITER_AI_TEST') {
+    (async () => {
+      await HyliterAI.testAiConnection(message.provider, message.config);
+      sendResponse({ ok: true });
+    })().catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message.type === 'HYLITER_AI_PROCESS_HIGHLIGHTS') {
+    (async () => {
+      const stored = await chrome.storage.local.get({
+        [HyliterAI.AI_CONFIG_KEY]: HyliterAI.createDefaultAiConfig(),
+        hyliterLang: 'zh-CN',
+      });
+      const aiCfg = HyliterAI.normalizeAiConfig(stored[HyliterAI.AI_CONFIG_KEY]);
+      const requestedPromptId = String(message.promptId || '').trim();
+      if (requestedPromptId && HyliterAI.PROMPT_SLOT_KEYS.includes(requestedPromptId)) {
+        aiCfg.activePromptId = requestedPromptId;
+        const chosenSlot = aiCfg.prompts && aiCfg.prompts[requestedPromptId];
+        if (chosenSlot && chosenSlot.content && chosenSlot.content.trim()) {
+          aiCfg.prompt = chosenSlot.content;
+        }
+        await chrome.storage.local.set({ [HyliterAI.AI_CONFIG_KEY]: aiCfg });
+      }
+      const activeProvider = aiCfg.activeProvider || 'gemini';
+      const provCfg = HyliterAI.getProviderConfig(aiCfg, activeProvider);
+      const systemPrompt = HyliterAI.getActivePromptContent(aiCfg, stored.hyliterLang);
+
+      const highlights = Array.isArray(message.highlights) ? message.highlights : [];
+      const pageTitle = String(message.pageTitle || '').trim();
+      const pageUrl = String(message.pageUrl || '').trim();
+
+      const userLines = [];
+      if (pageTitle) userLines.push(`网页标题：${pageTitle}`);
+      if (pageUrl) userLines.push(`网页链接：${pageUrl}`);
+      userLines.push('');
+      let hasAnySentence = false;
+      const normalizedItems = highlights
+        .map((h) => {
+          if (h && typeof h === 'object') {
+            const text = String(h.text || '').trim();
+            const sentence = String(h.sentence || '').trim();
+            if (sentence) hasAnySentence = true;
+            return { text, sentence };
+          }
+          return { text: String(h || '').trim(), sentence: '' };
+        })
+        .filter((item) => item.text);
+
+      userLines.push('高亮标记列表：');
+      if (hasAnySentence) {
+        userLines.push('（说明：请仅针对「词条」本身进行解释和处理；若附带了「原句」，可结合该语境准确释义，并将原句直接插入对应词条结果中。）');
+      }
+      normalizedItems.forEach((item) => {
+        if (item.sentence) {
+          userLines.push(`- 词条：${item.text}`);
+          userLines.push(`  原句：${item.sentence}`);
+        } else {
+          userLines.push(`- ${item.text}`);
+        }
+      });
+
+      const markdown = await HyliterAI.callAiChat({
+        provider: activeProvider,
+        config: provCfg,
+        systemPrompt,
+        userContent: userLines.join('\n'),
+        timeoutMs: 120000,
+      });
+
+      sendResponse({ ok: true, markdown });
+    })().catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message.type === 'HYLITER_DOWNLOAD_FILE') {
+    (async () => {
+      const stored = await chrome.storage.local.get({
+        [HyliterAI.EXPORT_CONFIG_KEY]: HyliterAI.createDefaultExportConfig(),
+      });
+      const exportCfg = stored[HyliterAI.EXPORT_CONFIG_KEY] || HyliterAI.createDefaultExportConfig();
+      const mimeType = message.mimeType || 'text/plain';
+      const content = String(message.content || '');
+      const finalPath = HyliterAI.buildDownloadFilename(exportCfg.subdir || '', message.filename || 'hyliter-export.txt');
+      const dataUrl = `data:${mimeType};charset=utf-8,${encodeURIComponent(content)}`;
+
+      const downloadId = await chrome.downloads.download({
+        url: dataUrl,
+        filename: finalPath,
+        saveAs: !!exportCfg.saveAs,
+        conflictAction: 'uniquify',
+      });
+      sendResponse({ ok: true, downloadId, filename: finalPath });
     })().catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
     return true;
   }

@@ -449,13 +449,119 @@
       };
     }
 
+    const selectedText = fullText.slice(minStart, maxEnd);
+    const sentence = extractContainingSentence(ranges, selectedText, fullText, minStart, maxEnd);
+
     return {
-      text: fullText.slice(minStart, maxEnd),
+      text: selectedText,
       prefix: fullText.slice(Math.max(0, minStart - CONTEXT_LEN), minStart),
       suffix: fullText.slice(maxEnd, Math.min(fullText.length, maxEnd + CONTEXT_LEN)),
       textStart: minStart,
       textEnd: maxEnd,
+      sentence,
     };
+  }
+
+  const SENTENCE_ABBREV_RE = /(?:^|\s)(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|U\.S|U\.K|U\.N|a\.m|p\.m|No|Inc|Ltd|Corp|Jan|Feb|Mar|Apr|Aug|Sept|Oct|Nov|Dec|[A-Za-z])\.$/i;
+  const BLOCK_TAG_SET = new Set([
+    'P', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    'TD', 'TH', 'DD', 'DT', 'FIGCAPTION', 'PRE', 'DIV', 'ARTICLE', 'SECTION',
+  ]);
+
+  function findSentenceBlock(node) {
+    let cur = node && node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (BLOCK_TAG_SET.has(cur.tagName)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function sliceSentenceAroundOffset(sourceText, startIdx, endIdx, selectedText) {
+    if (!sourceText || startIdx < 0 || endIdx <= startIdx) return '';
+    const MAX_SCAN = 500;
+    const minBound = Math.max(0, startIdx - MAX_SCAN);
+    const maxBound = Math.min(sourceText.length, endIdx + MAX_SCAN);
+
+    const isWesternTerminator = (idx) => {
+      const ch = sourceText[idx];
+      if (ch !== '.' && ch !== '!' && ch !== '?') return false;
+      const next = sourceText[idx + 1] || '';
+      const prev = sourceText[idx - 1] || '';
+      if (ch === '.' && /\d/.test(prev) && /\d/.test(next)) return false;
+      if (ch === '.') {
+        const before = sourceText.slice(Math.max(minBound, idx - 16), idx + 1);
+        if (SENTENCE_ABBREV_RE.test(before)) return false;
+      }
+      if (!next || /[\s"”'’)\]]/.test(next)) return true;
+      return false;
+    };
+
+    const isCjkTerminator = (ch) => ch === '。' || ch === '！' || ch === '？' || ch === '；';
+
+    // Scan backward for sentence start
+    let s = startIdx;
+    while (s > minBound) {
+      const ch = sourceText[s - 1];
+      if (ch === '\n' || ch === '\r') break;
+      if (isCjkTerminator(ch)) break;
+      if (isWesternTerminator(s - 1)) break;
+      s -= 1;
+    }
+    while (s < startIdx && /[\s"”'’)\]」』）]/.test(sourceText[s])) {
+      s += 1;
+    }
+
+    // Scan forward for sentence end
+    let e = endIdx;
+    while (e < maxBound) {
+      const ch = sourceText[e];
+      if (ch === '\n' || ch === '\r') break;
+      if (isCjkTerminator(ch)) {
+        e += 1;
+        while (e < maxBound && /[”’」』）"')]/.test(sourceText[e])) e += 1;
+        break;
+      }
+      if (isWesternTerminator(e)) {
+        e += 1;
+        while (e < maxBound && /["”'’)\]]/.test(sourceText[e])) e += 1;
+        break;
+      }
+      e += 1;
+    }
+
+    const cleaned = sourceText.slice(s, e).replace(/\s+/g, ' ').trim();
+    const normSel = String(selectedText || '').replace(/\s+/g, ' ').trim();
+    if (!cleaned || cleaned === normSel || cleaned.length > 600) return '';
+    return cleaned;
+  }
+
+  function extractContainingSentence(ranges, selectedText, fallbackFullText, minStart, maxEnd) {
+    try {
+      if (ranges && ranges.length) {
+        const firstRange = ranges[0];
+        const lastRange = ranges[ranges.length - 1];
+        const block = findSentenceBlock(firstRange.startContainer);
+        if (block && block.contains(lastRange.endContainer)) {
+          const preRange = document.createRange();
+          preRange.selectNodeContents(block);
+          preRange.setEnd(firstRange.startContainer, firstRange.startOffset);
+          const selStart = preRange.toString().length;
+
+          const endRange = document.createRange();
+          endRange.selectNodeContents(block);
+          endRange.setEnd(lastRange.endContainer, lastRange.endOffset);
+          const selEnd = endRange.toString().length;
+
+          const blockText = block.textContent || '';
+          const res = sliceSentenceAroundOffset(blockText, selStart, selEnd, selectedText);
+          if (res) return res;
+        }
+      }
+    } catch (e) {
+      /* 回退到整页组合文本 */
+    }
+    return sliceSentenceAroundOffset(fallbackFullText, minStart, maxEnd, selectedText);
   }
 
   function commonSuffixLen(a, b) {
@@ -1083,6 +1189,7 @@
           suffix: anchor.suffix,
           textStart: anchor.textStart,
           textEnd: anchor.textEnd,
+          sentence: anchor.sentence || '',
           lightColor,
           darkColor,
           mode: usedMode,
@@ -2024,7 +2131,9 @@
   let sidebarFilterNotesOnly = false;
   let sidebarSearchQuery = '';
   let sidebarToastTimer = null;
+  let aiExportRunning = false;
   let pageNoteSaveTimer = null;
+  let pageNoteExpanded = false;
   const noteSaveTimers = new Map();
   const expandedCardIds = new Set();
 
@@ -2086,6 +2195,14 @@
     }
     .hs-fab.hs-hidden {
       display: none;
+    }
+    .hs-fab-icon {
+      width: 16px;
+      height: 16px;
+      border-radius: 3px;
+      object-fit: contain;
+      flex-shrink: 0;
+      display: block;
     }
 
     .hs-drawer {
@@ -2221,6 +2338,24 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 10px;
+    }
+    .hs-page-note-box.hs-collapsed {
+      padding: 7px 10px;
+    }
+    .hs-page-note-box.hs-collapsed .hs-section-label {
+      margin-bottom: 0;
+    }
+    .hs-page-note-box.hs-collapsed .hs-textarea {
+      display: none;
+    }
+    .hs-page-note-header {
+      cursor: pointer;
+      user-select: none;
+    }
+    .hs-page-note-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
     }
     .hs-section-label {
       display: flex;
@@ -2392,6 +2527,69 @@
     .hs-export-item:hover {
       background: var(--bg-subtle);
     }
+    .hs-export-item-ai {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .hs-export-chevron {
+      display: none;
+      align-items: center;
+      color: var(--text-muted);
+      transition: transform 0.15s ease;
+      flex-shrink: 0;
+    }
+    .hs-export-item-ai.hs-has-prompts .hs-export-chevron {
+      display: inline-flex;
+    }
+    .hs-export-item-ai.hs-expanded .hs-export-chevron {
+      transform: rotate(90deg);
+    }
+    .hs-export-sublist {
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      margin-top: 2px;
+      padding-top: 4px;
+      border-top: 1px solid var(--border);
+    }
+    .hs-export-sublist.hs-open {
+      display: flex;
+    }
+    .hs-export-subitem {
+      position: relative;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11.5px;
+      text-align: left;
+      padding: 5px 9px 5px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 220px;
+    }
+    .hs-export-subitem:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
+    .hs-export-subitem.hs-active {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .hs-export-subitem.hs-active::before {
+      content: '';
+      position: absolute;
+      left: 5px;
+      top: 5px;
+      bottom: 5px;
+      width: 3px;
+      border-radius: 999px;
+      background: #D3EF06;
+    }
 
     .hs-search {
       width: 100%;
@@ -2554,6 +2752,21 @@
     .hs-text-btn.hs-danger:hover {
       color: var(--danger);
     }
+    .hs-confirm-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .hs-text-btn.hs-confirm-yes {
+      background: rgba(229, 72, 77, 0.14);
+      color: var(--danger);
+      font-weight: 600;
+      padding: 2px 7px;
+    }
+    .hs-text-btn.hs-confirm-yes:hover {
+      background: var(--danger);
+      color: #ffffff;
+    }
 
     .hs-page-item {
       border: 1px solid var(--border);
@@ -2616,7 +2829,7 @@
     root.className = 'hs-root';
     root.innerHTML = `
       <button class="hs-fab hs-hidden" id="hsFab" title="打开 Hyliter 笔记侧边栏">
-        <span>📝</span>
+        <img class="hs-fab-icon" id="hsFabIcon" alt="Hyliter" />
         <span id="hsFabCount">0</span>
       </button>
       <aside class="hs-drawer" id="hsDrawer" aria-label="Hyliter 笔记侧边栏">
@@ -2659,8 +2872,11 @@
     (document.documentElement || document.body).appendChild(sidebarHost);
 
     // 绑定固定控件事件
+    const iconUrl = chrome.runtime.getURL('ico48.png');
     const titleIconEl = sidebarShadow.getElementById('hsTitleIcon');
-    if (titleIconEl) titleIconEl.src = chrome.runtime.getURL('ico48.png');
+    if (titleIconEl) titleIconEl.src = iconUrl;
+    const fabIconEl = sidebarShadow.getElementById('hsFabIcon');
+    if (fabIconEl) fabIconEl.src = iconUrl;
     sidebarShadow.getElementById('hsFab').addEventListener('click', () => openSidebar());
     sidebarShadow.getElementById('hsCloseBtn').addEventListener('click', closeSidebar);
     sidebarShadow.getElementById('hsSettingsBtn').addEventListener('click', () => {
@@ -2821,16 +3037,33 @@
   function renderCurrentPageTab(container, page, hlList, focusHighlightId) {
     // 1. 页面级笔记
     const pageNoteBox = document.createElement('div');
-    pageNoteBox.className = 'hs-page-note-box';
+    pageNoteBox.className = 'hs-page-note-box' + (pageNoteExpanded ? '' : ' hs-collapsed');
     pageNoteBox.innerHTML = `
-      <div class="hs-section-label">
+      <div class="hs-section-label hs-page-note-header" id="hsPageNoteHeader">
         <span>${t('pageNoteLabel')}</span>
-        <span id="hsPageNoteState" style="font-weight:400;"></span>
+        <span class="hs-page-note-actions">
+          <span id="hsPageNoteState" style="font-weight:400;"></span>
+          <button type="button" class="hs-card-toggle${pageNoteExpanded ? ' hs-expanded' : ''}" id="hsPageNoteToggle" title="${pageNoteExpanded ? t('cardCollapseTip') : t('cardExpandTip')}" aria-label="${pageNoteExpanded ? t('cardCollapseTip') : t('cardExpandTip')}">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+        </span>
       </div>
       <textarea class="hs-textarea" id="hsPageNoteInput" placeholder="${t('pageNotePlaceholder')}"></textarea>
     `;
+    const pageNoteHeader = pageNoteBox.querySelector('#hsPageNoteHeader');
+    const pageNoteToggle = pageNoteBox.querySelector('#hsPageNoteToggle');
     const pageNoteInput = pageNoteBox.querySelector('#hsPageNoteInput');
     const pageNoteState = pageNoteBox.querySelector('#hsPageNoteState');
+    const togglePageNoteBox = () => {
+      pageNoteExpanded = !pageNoteExpanded;
+      pageNoteBox.classList.toggle('hs-collapsed', !pageNoteExpanded);
+      pageNoteToggle.classList.toggle('hs-expanded', pageNoteExpanded);
+      const tip = pageNoteExpanded ? t('cardCollapseTip') : t('cardExpandTip');
+      pageNoteToggle.title = tip;
+      pageNoteToggle.setAttribute('aria-label', tip);
+      if (pageNoteExpanded) pageNoteInput.focus();
+    };
+    pageNoteHeader.addEventListener('click', togglePageNoteBox);
     pageNoteInput.value = (page && page.pageNote) || '';
     const savePageNoteNow = () => {
       clearTimeout(pageNoteSaveTimer);
@@ -2852,7 +3085,50 @@
     container.appendChild(pageNoteBox);
 
     // 2. 筛选栏与导出按钮
-    const exportCurrentPageTxt = (includeNotes) => {
+    const downloadExportFile = async (content, filename, mimeType = 'text/plain') => {
+      try {
+        const res = await chrome.runtime.sendMessage({
+          type: 'HYLITER_DOWNLOAD_FILE',
+          content,
+          filename,
+          mimeType,
+        });
+        if (res && res.ok) return true;
+      } catch (e) {
+        /* 后台下载不可用时回退到浏览器本地触发下载 */
+      }
+      const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return true;
+    };
+
+    const buildSafeExportTitle = (rawTitle, maxLen = 160) => {
+      const cleaned = String(rawTitle || '')
+        .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[. ]+$/, '');
+      if (!cleaned) return 'hyliter';
+      if (cleaned.length <= maxLen) return cleaned;
+      let cut = cleaned.slice(0, maxLen);
+      const nextChar = cleaned[maxLen] || '';
+      if (/[A-Za-z0-9]/.test(cut[cut.length - 1] || '') && /[A-Za-z0-9]/.test(nextChar)) {
+        const lastSpace = cut.lastIndexOf(' ');
+        if (lastSpace >= Math.floor(maxLen * 0.6)) {
+          cut = cut.slice(0, lastSpace);
+        }
+      }
+      return cut.replace(/[. \-_]+$/, '') || 'hyliter';
+    };
+
+    const exportCurrentPageTxt = async (includeNotes) => {
       const latestPage = getPageRecord(currentPageUrl, false) || page;
       const latestHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
       const pageNoteText = (latestPage && latestPage.pageNote || '').trim();
@@ -2884,20 +3160,67 @@
       });
 
       const content = lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
-      const safeTitle = pageTitle.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || 'hyliter';
-      const suffix = includeNotes ? t('exportHighlightsAndNotes') : t('exportHighlightsOnly');
-      const filename = `${safeTitle}-${suffix}.txt`;
+      const safeTitle = buildSafeExportTitle(pageTitle, 160);
+      const prefix = includeNotes ? '[Highlights and Notes]' : '[Highlights]';
+      const filename = `${prefix} ${safeTitle}.txt`;
 
-      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await downloadExportFile(content, filename, 'text/plain');
       showSidebarToast(t('exportSuccessToast'), 'ok');
+    };
+
+    const exportCurrentPageAiMd = async (promptId) => {
+      if (aiExportRunning) {
+        showSidebarToast(t('exportAiProcessingToast'), 'ok');
+        return;
+      }
+      const latestPage = getPageRecord(currentPageUrl, false) || page;
+      const latestHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
+      const items = latestHighlights
+        .map((h) => ({
+          text: String(h.text || '').trim(),
+          sentence: String(h.sentence || '').trim(),
+        }))
+        .filter((h) => h.text);
+      if (!items.length) {
+        showSidebarToast(t('exportEmptyToast'), 'err');
+        return;
+      }
+
+      aiExportRunning = true;
+      const pageTitle = (document.title || (latestPage && latestPage.title) || 'Hyliter').trim();
+      showSidebarToast(t('exportAiProcessingToast'), 'ok');
+
+      try {
+        const res = await chrome.runtime.sendMessage({
+          type: 'HYLITER_AI_PROCESS_HIGHLIGHTS',
+          pageTitle,
+          pageUrl: currentPageUrl,
+          highlights: items,
+          promptId: promptId || '',
+        });
+        if (!res || !res.ok || !res.markdown) {
+          const errMsg = (res && res.error) || t('toastBgError');
+          if (/Missing API Key/i.test(errMsg)) {
+            showSidebarToast(t('exportAiMissingKeyToast'), 'err');
+          } else {
+            showSidebarToast(t('exportAiFailToast', { err: errMsg }), 'err');
+          }
+          return;
+        }
+        const safeTitle = buildSafeExportTitle(pageTitle, 160);
+        const rawMd = res.markdown.trim();
+        const hasOwnH1 = /^#\s+/.test(rawMd);
+        const mdContent = hasOwnH1
+          ? `${rawMd}\n`
+          : `# ${pageTitle}\n\n> ${currentPageUrl}\n\n${rawMd}\n`;
+        const filename = `[AI] ${safeTitle}.md`;
+        await downloadExportFile(mdContent, filename, 'text/markdown');
+        showSidebarToast(t('exportAiSuccessToast'), 'ok');
+      } catch (err) {
+        showSidebarToast(t('exportAiFailToast', { err: (err && err.message) || t('toastBgError') }), 'err');
+      } finally {
+        aiExportRunning = false;
+      }
     };
 
     const toolbar = document.createElement('div');
@@ -2919,6 +3242,13 @@
         <div class="hs-export-menu" id="hsExportMenu" role="menu">
           <button type="button" class="hs-export-item" data-export-mode="highlights" role="menuitem">${t('exportHighlightsOnly')}</button>
           <button type="button" class="hs-export-item" data-export-mode="both" role="menuitem">${t('exportHighlightsAndNotes')}</button>
+          <button type="button" class="hs-export-item hs-export-item-ai" data-export-mode="ai" id="hsExportAiItem" role="menuitem">
+            <span>${t('exportAiResult')}</span>
+            <span class="hs-export-chevron" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"></polyline></svg>
+            </span>
+          </button>
+          <div class="hs-export-sublist" id="hsExportAiSublist" role="menu"></div>
         </div>
       </div>
     `;
@@ -2931,22 +3261,91 @@
 
     const exportBtn = toolbar.querySelector('#hsExportBtn');
     const exportMenu = toolbar.querySelector('#hsExportMenu');
+    const exportAiItem = toolbar.querySelector('#hsExportAiItem');
+    const exportAiSublist = toolbar.querySelector('#hsExportAiSublist');
+    let configuredPromptSlots = [];
+
+    const loadConfiguredPrompts = async () => {
+      try {
+        const res = await chrome.storage.local.get('hyliterAiConfig');
+        const cfg = (res && res.hyliterAiConfig && typeof res.hyliterAiConfig === 'object') ? res.hyliterAiConfig : {};
+        const prompts = (cfg.prompts && typeof cfg.prompts === 'object') ? cfg.prompts : {};
+        const activePromptId = cfg.activePromptId || 'prompt_1';
+        const keys = ['prompt_1', 'prompt_2', 'prompt_3', 'prompt_4', 'prompt_5'];
+        const slots = [];
+        keys.forEach((key, idx) => {
+          const slot = prompts[key];
+          if (slot && typeof slot.content === 'string' && slot.content.trim()) {
+            const label = (slot.name && slot.name.trim()) ? slot.name.trim() : t(`aiPromptSlot${idx + 1}`);
+            slots.push({ id: key, label });
+          }
+        });
+        return { slots, activePromptId };
+      } catch (e) {
+        return { slots: [], activePromptId: 'prompt_1' };
+      }
+    };
+
     const closeExportMenu = () => {
       exportMenu.classList.remove('hs-open');
       exportBtn.setAttribute('aria-expanded', 'false');
+      if (exportAiSublist) exportAiSublist.classList.remove('hs-open');
+      if (exportAiItem) exportAiItem.classList.remove('hs-expanded');
     };
-    exportBtn.addEventListener('click', (ev) => {
+
+    exportBtn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       const willOpen = !exportMenu.classList.contains('hs-open');
-      exportMenu.classList.toggle('hs-open', willOpen);
-      exportBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      if (!willOpen) {
+        closeExportMenu();
+        return;
+      }
+      if (exportAiSublist) exportAiSublist.classList.remove('hs-open');
+      if (exportAiItem) exportAiItem.classList.remove('hs-expanded');
+      const { slots, activePromptId } = await loadConfiguredPrompts();
+      configuredPromptSlots = slots;
+      const hasMultiple = slots.length >= 2;
+      if (exportAiItem) exportAiItem.classList.toggle('hs-has-prompts', hasMultiple);
+      if (exportAiSublist) {
+        exportAiSublist.innerHTML = '';
+        if (hasMultiple) {
+          slots.forEach((slot) => {
+            const subBtn = document.createElement('button');
+            subBtn.type = 'button';
+            subBtn.className = 'hs-export-subitem' + (slot.id === activePromptId ? ' hs-active' : '');
+            subBtn.textContent = slot.label;
+            subBtn.title = slot.label;
+            subBtn.setAttribute('role', 'menuitem');
+            subBtn.addEventListener('click', (subEv) => {
+              subEv.stopPropagation();
+              closeExportMenu();
+              exportCurrentPageAiMd(slot.id);
+            });
+            exportAiSublist.appendChild(subBtn);
+          });
+        }
+      }
+      exportMenu.classList.add('hs-open');
+      exportBtn.setAttribute('aria-expanded', 'true');
     });
+
     exportMenu.querySelectorAll('[data-export-mode]').forEach((itemBtn) => {
       itemBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        const includeNotes = itemBtn.dataset.exportMode === 'both';
-        closeExportMenu();
-        exportCurrentPageTxt(includeNotes);
+        const mode = itemBtn.dataset.exportMode;
+        if (mode === 'ai') {
+          if (configuredPromptSlots.length >= 2 && exportAiSublist && exportAiItem) {
+            const nextOpen = !exportAiSublist.classList.contains('hs-open');
+            exportAiSublist.classList.toggle('hs-open', nextOpen);
+            exportAiItem.classList.toggle('hs-expanded', nextOpen);
+            return;
+          }
+          closeExportMenu();
+          exportCurrentPageAiMd();
+        } else {
+          closeExportMenu();
+          exportCurrentPageTxt(mode === 'both');
+        }
       });
     });
     const onOutsideClick = (ev) => {
@@ -3263,9 +3662,19 @@
       footer.innerHTML = `<span class="hs-card-meta">${t('pageStatsLine', { hl: hlCount, notes: noteCount, time: formatShortTime(p.updatedAt) })}</span>`;
 
       const delBtn = document.createElement('button');
+      delBtn.type = 'button';
       delBtn.className = 'hs-text-btn hs-danger';
       delBtn.textContent = t('deletePageBtn');
-      delBtn.addEventListener('click', () => {
+
+      const confirmGroup = document.createElement('span');
+      confirmGroup.className = 'hs-confirm-group';
+      confirmGroup.style.display = 'none';
+
+      const confirmYesBtn = document.createElement('button');
+      confirmYesBtn.type = 'button';
+      confirmYesBtn.className = 'hs-text-btn hs-confirm-yes';
+      confirmYesBtn.textContent = t('confirmDeleteBtn');
+      confirmYesBtn.addEventListener('click', () => {
         if (p.url === currentPageUrl) {
           clearDomHighlightsOnly();
         }
@@ -3273,7 +3682,26 @@
         persistData();
         refreshSidebarUI();
       });
+
+      const confirmNoBtn = document.createElement('button');
+      confirmNoBtn.type = 'button';
+      confirmNoBtn.className = 'hs-text-btn';
+      confirmNoBtn.textContent = t('cancelBtn');
+      confirmNoBtn.addEventListener('click', () => {
+        confirmGroup.style.display = 'none';
+        delBtn.style.display = '';
+      });
+
+      confirmGroup.appendChild(confirmYesBtn);
+      confirmGroup.appendChild(confirmNoBtn);
+
+      delBtn.addEventListener('click', () => {
+        delBtn.style.display = 'none';
+        confirmGroup.style.display = 'inline-flex';
+      });
+
       footer.appendChild(delBtn);
+      footer.appendChild(confirmGroup);
 
       card.appendChild(link);
       card.appendChild(urlLine);
