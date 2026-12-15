@@ -3328,13 +3328,22 @@
           }
           return;
         }
-        const safeTitle = buildSafeExportTitle(pageTitle, 160);
+        const rawModelId = String(res.modelId || '').trim();
+        const safeModelId = rawModelId
+          ? rawModelId
+              .replace(/[\\/:*?"<>|\x00-\x1f]/g, '-')
+              .replace(/\s+/g, '-')
+              .replace(/[. \-_]+$/, '')
+              .slice(0, 60)
+              .replace(/[. \-_]+$/, '')
+          : '';
+        const safeTitle = buildSafeExportTitle(pageTitle, safeModelId ? 140 : 160);
         const rawMd = res.markdown.trim();
         const hasOwnH1 = /^#\s+/.test(rawMd);
         const mdContent = hasOwnH1
           ? `${rawMd}\n`
           : `# ${pageTitle}\n\n> ${currentPageUrl}\n\n${rawMd}\n`;
-        const filename = `[AI] ${safeTitle}.md`;
+        const filename = safeModelId ? `[AI] ${safeTitle}_${safeModelId}.md` : `[AI] ${safeTitle}.md`;
         await downloadExportFile(mdContent, filename, 'text/markdown');
         showSidebarToast(t('exportAiSuccessToast'), 'ok');
       } catch (err) {

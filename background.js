@@ -532,7 +532,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         timeoutMs: 120000,
       });
 
-      sendResponse({ ok: true, markdown });
+      sendResponse({ ok: true, markdown, modelId: String((provCfg && provCfg.modelId) || '').trim() });
     })().catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
     return true;
   }
