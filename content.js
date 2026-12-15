@@ -477,11 +477,10 @@
     return null;
   }
 
-  function sliceSentenceAroundOffset(sourceText, startIdx, endIdx, selectedText, { allowSameAsSelection = false, maxLen = 600 } = {}) {
+  function sliceSentenceAroundOffset(sourceText, startIdx, endIdx, selectedText, { allowSameAsSelection = false, maxLen = 600, maxScan = 500 } = {}) {
     if (!sourceText || startIdx < 0 || endIdx <= startIdx) return '';
-    const MAX_SCAN = 500;
-    const minBound = Math.max(0, startIdx - MAX_SCAN);
-    const maxBound = Math.min(sourceText.length, endIdx + MAX_SCAN);
+    const minBound = Math.max(0, startIdx - maxScan);
+    const maxBound = Math.min(sourceText.length, endIdx + maxScan);
 
     const isWesternTerminator = (idx) => {
       const ch = sourceText[idx];
@@ -564,13 +563,34 @@
     return sliceSentenceAroundOffset(fallbackFullText, minStart, maxEnd, selectedText);
   }
 
-  function resolveHighlightSentenceForExport(h) {
+  function isLikelyClippedAnchorFragment(h, sentence) {
+    if (!h || !sentence) return false;
+    const normSentence = String(sentence).replace(/\s+/g, ' ').trim();
+    const prefix = String(h.prefix || '');
+    const rawText = String(h.text || '');
+    const suffix = String(h.suffix || '');
+    if (!prefix && !suffix) return false;
+
+    const endsCleanly = /[.!?。！？；"”'’)\]]$/.test(normSentence);
+    if (endsCleanly) return false;
+
+    const normSuffix = suffix.replace(/\s+/g, ' ').trim();
+    const normPrefix = prefix.replace(/\s+/g, ' ').trim();
+    const combined = (prefix + rawText + suffix).replace(/\s+/g, ' ').trim();
+    if (normSentence === combined) return true;
+    if (normSuffix && normSentence.endsWith(normSuffix)) return true;
+    if (normPrefix && normSentence.startsWith(normPrefix)) return true;
+    return false;
+  }
+
+  function resolveHighlightSentenceForExport(h, composedCache) {
     const existing = String((h && h.sentence) || '').trim();
-    if (existing) return existing;
+    if (existing && !isLikelyClippedAnchorFragment(h, existing)) return existing;
 
     const selectedText = String((h && h.text) || '').trim();
     if (!selectedText) return '';
 
+    // 1. 优先从已挂载的高亮 DOM 节点所在块级容器提取完整原句
     try {
       const marks = [];
       highlightGroups.get(h.id)?.forEach((spans) => {
@@ -601,33 +621,47 @@
           const blockText = block.textContent || '';
           const extracted = sliceSentenceAroundOffset(blockText, selStart, selEnd, selectedText, {
             allowSameAsSelection: true,
-            maxLen: 1000,
+            maxLen: 2000,
+            maxScan: 1000,
           });
           if (extracted) return extracted;
         }
       }
     } catch (e) {
-      /* 回退到 prefix/suffix 上下文 */
+      /* 回退到全文检索 */
     }
 
-    const prefix = String((h && h.prefix) || '');
-    const rawText = String((h && h.text) || '');
-    const suffix = String((h && h.suffix) || '');
-    if (prefix || suffix) {
-      const combined = prefix + rawText + suffix;
-      const extracted = sliceSentenceAroundOffset(
-        combined,
-        prefix.length,
-        prefix.length + rawText.length,
-        selectedText,
-        { allowSameAsSelection: false, maxLen: 1000 }
-      );
-      if (extracted) return extracted;
+    // 2. 若 DOM 节点未找到或无块级父容器，则在整页组合文本中按锚点定位并提取完整原句
+    try {
+      if (composedCache && !composedCache.value) {
+        composedCache.value = collectComposedText();
+      }
+      const composed = composedCache ? composedCache.value : collectComposedText();
+      if (composed && composed.fullText) {
+        const match = findBestAnchorMatch(composed.fullText, {
+          text: String(h.text || ''),
+          prefix: String(h.prefix || ''),
+          suffix: String(h.suffix || ''),
+          textStart: typeof h.textStart === 'number' ? h.textStart : -1,
+          textEnd: typeof h.textEnd === 'number' ? h.textEnd : -1,
+        });
+        if (match && match.end > match.start) {
+          const extracted = sliceSentenceAroundOffset(
+            composed.fullText,
+            match.start,
+            match.end,
+            selectedText,
+            { allowSameAsSelection: true, maxLen: 2000, maxScan: 1000 }
+          );
+          if (extracted) return extracted;
+        }
+      }
+    } catch (e) {
+      /* 忽略异常 */
     }
 
     return '';
   }
-
   function commonSuffixLen(a, b) {
     let i = a.length - 1;
     let j = b.length - 1;
@@ -3242,14 +3276,23 @@
       const latestPage = getPageRecord(currentPageUrl, false) || page;
       const latestHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
       let backfilled = false;
+      const composedCache = { value: null };
       const items = latestHighlights
         .map((h) => {
           const text = String(h.text || '').trim();
           let sentence = String(h.sentence || '').trim();
-          if (!sentence && text) {
-            sentence = resolveHighlightSentenceForExport(h);
-            if (sentence) {
-              h.sentence = sentence;
+          const needsResolve = text && (!sentence || isLikelyClippedAnchorFragment(h, sentence));
+          if (needsResolve) {
+            const resolved = resolveHighlightSentenceForExport(h, composedCache);
+            if (resolved) {
+              sentence = resolved;
+              if (h.sentence !== resolved) {
+                h.sentence = resolved;
+                backfilled = true;
+              }
+            } else if (isLikelyClippedAnchorFragment(h, sentence)) {
+              sentence = '';
+              h.sentence = '';
               backfilled = true;
             }
           }
