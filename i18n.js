@@ -109,7 +109,7 @@
       langSavedStatus: '界面语言已切换为简体中文',
       themeModeDark: '深色',
       themeModeLight: '浅色',
-      footerCredit: 'v2.2.8 | Crafted with love by lasdocas | 2026',
+      footerCredit: 'v2.3 | Crafted with love by lasdocas | 2026',
 
       aiCardTitle: 'AI 增强',
       aiCardBadge: '兼容 OpenAI 接口 · 支持本地模型',
@@ -326,7 +326,7 @@
       langSavedStatus: 'Language switched to English',
       themeModeDark: 'Dark',
       themeModeLight: 'Light',
-      footerCredit: 'v2.2.8 | Crafted with love by lasdocas | 2026',
+      footerCredit: 'v2.3 | Crafted with love by lasdocas | 2026',
 
       aiCardTitle: 'AI Enhancement',
       aiCardBadge: 'OpenAI-compatible · Local models supported',
@@ -541,7 +541,7 @@
       langSavedStatus: 'Idioma cambiado a Español',
       themeModeDark: 'Oscuro',
       themeModeLight: 'Claro',
-      footerCredit: 'v2.2.8 | Hecho con cariño por lasdocas | 2026',
+      footerCredit: 'v2.3 | Hecho con cariño por lasdocas | 2026',
 
       aiCardTitle: 'Mejora con IA',
       aiCardBadge: 'Compatible con OpenAI · Modelos locales',

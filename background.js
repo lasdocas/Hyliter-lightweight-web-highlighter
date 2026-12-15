@@ -29,6 +29,21 @@ function normalizePageUrl(rawUrl) {
   }
 }
 
+function isSamePageUrl(urlA, urlB) {
+  const a = normalizePageUrl(urlA);
+  const b = normalizePageUrl(urlB);
+  if (a === b) return true;
+  if (a.startsWith('file://') && b.startsWith('file://')) {
+    const normFile = (s) => {
+      let out = s;
+      try { out = decodeURI(out); } catch (e) {}
+      return out.replace(/^file:\/\/\/([a-zA-Z]):/, (_, d) => `file:///${d.toLowerCase()}:`);
+    };
+    return normFile(a) === normFile(b);
+  }
+  return false;
+}
+
 function createEmptyData() {
   return {
     version: 1,
@@ -294,6 +309,8 @@ async function flashBadge(text, color) {
   setTimeout(syncBadge, 2200);
 }
 
+const pendingOpenSidebarTabs = new Map();
+
 // 统一消息通道：供 content.js 与 options.js 调用
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) return false;
@@ -324,7 +341,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const matches = tabs.filter((t) => {
           if (senderIncognito !== null && t.incognito !== senderIncognito) return false;
           const candidateUrl = t.url || t.pendingUrl || '';
-          return candidateUrl && normalizePageUrl(candidateUrl) === targetNorm;
+          return candidateUrl && isSamePageUrl(candidateUrl, targetNorm);
         });
 
         if (matches.length > 0) {
@@ -342,6 +359,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           await chrome.windows.update(matchedTab.windowId, { focused: true }).catch(() => {});
         }
         await chrome.tabs.update(matchedTab.id, { active: true });
+        if (senderTabId == null || matchedTab.id !== senderTabId) {
+          chrome.tabs.sendMessage(matchedTab.id, { type: 'HYLITER_OPEN_SIDEBAR', tab: 'current' }).catch(() => {});
+        }
         sendResponse({ ok: true, action: 'focused', tabId: matchedTab.id });
         return;
       }
@@ -351,9 +371,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         createOpts.windowId = senderWindowId;
       }
       const created = await chrome.tabs.create(createOpts);
+      if (created && created.id != null) {
+        const now = Date.now();
+        for (const [k, v] of pendingOpenSidebarTabs.entries()) {
+          if (!v || v.expiresAt <= now) pendingOpenSidebarTabs.delete(k);
+        }
+        pendingOpenSidebarTabs.set(created.id, { tab: 'current', expiresAt: now + 30000 });
+      }
       sendResponse({ ok: true, action: 'created', tabId: created && created.id });
     })().catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
     return true;
+  }
+
+  if (message.type === 'HYLITER_CONSUME_PENDING_SIDEBAR') {
+    const tabId = sender && sender.tab ? sender.tab.id : null;
+    if (tabId != null && pendingOpenSidebarTabs.has(tabId)) {
+      const pending = pendingOpenSidebarTabs.get(tabId);
+      pendingOpenSidebarTabs.delete(tabId);
+      if (pending && pending.expiresAt > Date.now()) {
+        sendResponse({ ok: true, open: true, tab: pending.tab || 'current' });
+        return false;
+      }
+    }
+    sendResponse({ ok: true, open: false });
+    return false;
   }
 
   if (message.type === 'HYLITER_WEBDAV_TEST') {

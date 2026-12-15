@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hyliter - Lightweight Web Highlighter",
-  "version": "2.2.8",
+  "version": "2.3",
   "description": "Lightweight, local-first web highlighter with collapsible notes, TXT & AI Markdown export (BYOK), and optional WebDAV backup.",
   "icons": {
     "16": "ico16.png",
@@ -24,7 +24,8 @@
     "storage",
     "contextMenus",
     "unlimitedStorage",
-    "downloads"
+    "downloads",
+    "tabs"
   ],
   "host_permissions": [
     "https://*/*",

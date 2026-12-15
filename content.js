@@ -2764,8 +2764,8 @@
       padding: 2px 7px;
     }
     .hs-text-btn.hs-confirm-yes:hover {
-      background: var(--danger);
-      color: #ffffff;
+      background: rgba(229, 72, 77, 0.14);
+      color: #ff6368;
     }
 
     .hs-page-item {
@@ -3654,6 +3654,8 @@
           return;
         }
         e.preventDefault();
+        sidebarTab = 'current';
+        refreshSidebarUI();
         try {
           const res = await chrome.runtime.sendMessage({
             type: 'HYLITER_OPEN_OR_FOCUS_PAGE',
@@ -3725,10 +3727,7 @@
       card.appendChild(link);
       card.appendChild(urlLine);
 
-      const sampleNote =
-        (p.pageNote && p.pageNote.trim()) ||
-        noteToPlainText((p.highlights || []).find((h) => noteToPlainText(h.note).trim())?.note) ||
-        (p.highlights || [])[0]?.text;
+      const sampleNote = (p.pageNote && p.pageNote.trim()) || '';
       if (sampleNote) {
         const preview = document.createElement('div');
         preview.className = 'hs-page-preview';
@@ -3905,6 +3904,9 @@
     if (message && message.type === 'HYLITER_TOGGLE_SIDEBAR') {
       toggleSidebar();
       sendResponse({ ok: true, open: sidebarOpen });
+    } else if (message && message.type === 'HYLITER_OPEN_SIDEBAR') {
+      openSidebar({ tab: message.tab || 'current' });
+      sendResponse({ ok: true, open: sidebarOpen });
     }
     return false;
   });
@@ -4039,6 +4041,13 @@
         hideHoverBar();
       }
       scheduleInitialRestore();
+      chrome.runtime.sendMessage({ type: 'HYLITER_CONSUME_PENDING_SIDEBAR' })
+        .then((pendingRes) => {
+          if (pendingRes && pendingRes.ok && pendingRes.open) {
+            openSidebar({ tab: pendingRes.tab || 'current' });
+          }
+        })
+        .catch(() => {});
     }
   );
 })();
