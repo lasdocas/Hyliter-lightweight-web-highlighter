@@ -529,8 +529,11 @@
       e += 1;
     }
 
-    const cleaned = sourceText.slice(s, e).replace(/\s+/g, ' ').trim();
+    let cleaned = sourceText.slice(s, e).replace(/\s+/g, ' ').trim();
     const normSel = String(selectedText || '').replace(/\s+/g, ' ').trim();
+    if (/^\d{1,3}(?=[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ])/.test(cleaned) && !/^\d/.test(normSel)) {
+      cleaned = cleaned.replace(/^\d{1,3}(?=[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ])/, '');
+    }
     if (!cleaned || (!allowSameAsSelection && cleaned === normSel) || cleaned.length > maxLen) return '';
     return cleaned;
   }
@@ -583,8 +586,18 @@
     return false;
   }
 
+  function cleanSentenceLeadingParaNum(sentence, selectedText) {
+    const s = String(sentence || '').trim();
+    const sel = String(selectedText || '').trim();
+    if (s && /^\d{1,3}(?=[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ])/.test(s) && !/^\d/.test(sel)) {
+      return s.replace(/^\d{1,3}(?=[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ])/, '');
+    }
+    return s;
+  }
+
   function resolveHighlightSentenceForExport(h, composedCache) {
-    const existing = String((h && h.sentence) || '').trim();
+    const existingRaw = String((h && h.sentence) || '').trim();
+    const existing = cleanSentenceLeadingParaNum(existingRaw, h && h.text);
     if (existing && !isLikelyClippedAnchorFragment(h, existing)) return existing;
 
     const selectedText = String((h && h.text) || '').trim();
@@ -3228,7 +3241,7 @@
       return cut.replace(/[. \-_]+$/, '') || 'hyliter';
     };
 
-    const exportCurrentPageTxt = async (includeNotes) => {
+    const exportCurrentPageTxt = async ({ includeSentence = false, includeNotes = false } = {}) => {
       const latestPage = getPageRecord(currentPageUrl, false) || page;
       const latestHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
       const pageNoteText = (latestPage && latestPage.pageNote || '').trim();
@@ -3247,21 +3260,49 @@
         lines.push('');
       }
 
+      let backfilled = false;
+      const composedCache = { value: null };
       latestHighlights.forEach((h) => {
         const hlText = String(h.text || '').trim();
         lines.push(hlText);
+        if (includeSentence && hlText) {
+          let sentence = cleanSentenceLeadingParaNum(String(h.sentence || '').trim(), hlText);
+          if (!sentence || isLikelyClippedAnchorFragment(h, sentence)) {
+            const resolved = resolveHighlightSentenceForExport(h, composedCache);
+            if (resolved) {
+              sentence = resolved;
+              if (h.sentence !== resolved) {
+                h.sentence = resolved;
+                backfilled = true;
+              }
+            }
+          } else if (h.sentence !== sentence) {
+            h.sentence = sentence;
+            backfilled = true;
+          }
+          if (sentence) {
+            lines.push(`${t('exportSentencePrefix')}${sentence}`);
+          }
+        }
         if (includeNotes) {
           const noteText = noteToPlainText(h.note).trim();
           if (noteText) {
-            lines.push(noteText);
+            lines.push(includeSentence ? `${t('exportNotePrefix')}${noteText}` : noteText);
           }
         }
         lines.push('');
       });
 
+      if (backfilled) {
+        persistData();
+      }
+
       const content = lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
       const safeTitle = buildSafeExportTitle(pageTitle, 160);
-      const prefix = includeNotes ? '[Highlights and Notes]' : '[Highlights]';
+      let prefix = '[Highlights]';
+      if (includeSentence && includeNotes) prefix = '[Highlights, Context and Notes]';
+      else if (includeSentence) prefix = '[Highlights and Context]';
+      else if (includeNotes) prefix = '[Highlights and Notes]';
       const filename = `${prefix} ${safeTitle}.txt`;
 
       await downloadExportFile(content, filename, 'text/plain');
@@ -3280,7 +3321,11 @@
       const items = latestHighlights
         .map((h) => {
           const text = String(h.text || '').trim();
-          let sentence = String(h.sentence || '').trim();
+          let sentence = cleanSentenceLeadingParaNum(String(h.sentence || '').trim(), text);
+          if (sentence && h.sentence !== sentence) {
+            h.sentence = sentence;
+            backfilled = true;
+          }
           const needsResolve = text && (!sentence || isLikelyClippedAnchorFragment(h, sentence));
           if (needsResolve) {
             const resolved = resolveHighlightSentenceForExport(h, composedCache);
@@ -3371,6 +3416,7 @@
         </button>
         <div class="hs-export-menu" id="hsExportMenu" role="menu">
           <button type="button" class="hs-export-item" data-export-mode="highlights" role="menuitem">${t('exportHighlightsOnly')}</button>
+          <button type="button" class="hs-export-item" data-export-mode="highlights-context" role="menuitem">${t('exportHighlightsAndSentence')}</button>
           <button type="button" class="hs-export-item" data-export-mode="both" role="menuitem">${t('exportHighlightsAndNotes')}</button>
           <button type="button" class="hs-export-item hs-export-item-ai" data-export-mode="ai" id="hsExportAiItem" role="menuitem">
             <span>${t('exportAiResult')}</span>
@@ -3472,9 +3518,15 @@
           }
           closeExportMenu();
           exportCurrentPageAiMd();
+        } else if (mode === 'highlights-context') {
+          closeExportMenu();
+          exportCurrentPageTxt({ includeSentence: true, includeNotes: false });
+        } else if (mode === 'both') {
+          closeExportMenu();
+          exportCurrentPageTxt({ includeSentence: true, includeNotes: true });
         } else {
           closeExportMenu();
-          exportCurrentPageTxt(mode === 'both');
+          exportCurrentPageTxt({ includeSentence: false, includeNotes: false });
         }
       });
     });

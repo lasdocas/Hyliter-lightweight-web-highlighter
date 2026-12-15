@@ -10,15 +10,15 @@
 
 ### ✨ 核心特性 (Features)
 
-* 🎨 **多色高亮**：选中文本弹出轻量级面板，7 种颜色可选，一键完成高亮；面板同时提供「高亮并记笔记」、「复制文本」与「清除本页全部高亮」。高亮单词或词组时，自动记录其**所在原句**以保留上下文。
+* 🎨 **多色高亮**：选中文本弹出轻量级面板，7 种颜色可选，一键完成高亮；面板同时提供「高亮并记笔记」、「复制文本」与「清除本页全部高亮」。高亮单词或词组时，自动记录其**所在原句**以保留上下文（自动过滤段落前粘连序号，并在导出时对历史高亮从页面 DOM 智能补提）。
 
 * 💾 **自动本地持久化**：高亮与笔记保存在浏览器本地存储（`chrome.storage.local`），刷新、重启浏览器后依然保留，并在页面加载（含单页应用路由切换）时自动恢复。
 
 * 📝 **精简折叠式侧边栏与笔记**：
 
-  * 支持为任意高亮添加富文本笔记（加粗、斜体、下划线、波浪线、删除线、字符底纹）及页面级笔记。
+  * 支持为任意高亮添加富文本笔记（加粗、斜体、下划线、波浪线、删除线、字符底纹）及页面级笔记；筛选栏提供「全部 / 笔记」快速切换。
 
-  * 高亮卡片默认紧凑单行折叠（有笔记的条目展示只读预览），页面笔记支持一键展开/收起（默认折叠）；「全部页面」点击链接时若该网页已打开则直接跳转至原标签页（避免重复打开），删除记录提供原地「确定 / 取消」二次确认，防止误删。
+  * 高亮卡片默认紧凑单行折叠（有笔记的条目展示只读预览），页面笔记支持一键展开/收起（默认折叠）；「全部页面」仅在存在页面笔记时展示笔记预览，点击标题时若对应网页（含本地 `file://` HTML 文件）已打开则直接跳转至原标签页并**同步将侧边栏切换至「当前页面」**；删除记录提供原地「确定 / 取消」二次确认，防止误删。
 
   * 侧边栏顶栏内置**浅色 / 深色模式切换**；侧边栏收起后，屏幕边缘以**插件图标 + 笔记数量**形式常驻，点击即可展开。
 
@@ -26,13 +26,13 @@
 
   * 内置 **Gemini / DeepSeek / Groq** 及最多 **5 个自定义 OpenAI 兼容接口**（支持 `localhost` / `127.0.0.1` 本地模型免 Key 调用）。
 
-  * 支持保存 **5 份自定义提示词**（支持原地铅笔重命名，内置默认词汇整理提示词随中/英/西界面语言自动切换）。
+  * 支持保存 **5 份自定义提示词**（支持原地铅笔重命名）；内置默认词汇表提示词随中/英/西界面语言自动切换，采用 **Oxford 3000™（CEFR A1–B2）** 核心词汇与《牛津高阶词典》释义规范（中/西语附带 Collins 双解风格简明词义锚定）。
 
-  * 在侧边栏点击导出「高亮标记AI处理结果」时，若配置了多份提示词，可在菜单内原地展开列表切换（当前默认项以左侧 `#D3EF06` 强调竖线标示）并自动记为下次默认；AI 会结合网页标题、链接与高亮原句输出结构化 Markdown（`.md`）文档。
+  * 在侧边栏点击导出「高亮 + 相关原文 + AI 处理」时，若配置了多份提示词，可在菜单内原地展开列表切换（当前默认项以左侧 `#D3EF06` 强调竖线标示）并自动记为下次默认；AI 会结合网页标题、链接与高亮原句输出结构化 Markdown（`.md`）文档。
 
 * 📥 **灵活的文档导出路径**：
 
-  * 支持导出 `[Highlights] 标题.txt`、`[Highlights and Notes] 标题.txt` 与 `[AI] 标题.md`，支持最长 160 字符完整标题与英文单词边界智能截断。
+  * 导出菜单提供 4 种格式：`高亮`（`[Highlights] 标题.txt`）、`高亮 + 相关原文`（`[Highlights and Context] 标题.txt`）、`高亮 + 相关原文 + 笔记`（`[Highlights, Context and Notes] 标题.txt`）以及 `高亮 + 相关原文 + AI 处理`（`[AI] 标题_ModelID.md`，末尾自动附带当前使用的 Model ID，便于多模型横向对比）。支持最长 160 字符完整标题与英文单词边界智能截断。
 
   * 可在设置页自定义浏览器下载目录内的导出子文件夹，或开启每次导出弹出「另存为」窗口。
 
@@ -84,7 +84,7 @@
 
 * Hyliter **不收集、不上传、不出售**任何用户数据，没有任何统计、追踪或广告组件，也不运行远程代码。
 
-* 高亮文本、所在原句、前后文片段、网页地址（去除 `#` 片段）与标题、笔记及提示词**仅保存在你本机的浏览器存储中**。
+* 高亮文本、所在原句、前后文片段、网页地址（去除 `#` 片段）与标题、笔记及提示词**仅保存在你本机的浏览器存储中**（`tabs` 权限仅用于在点击「全部页面」链接时匹配并切换到已打开的网页或本地 HTML 标签页）。
 
 * 仅在你**主动点击** WebDAV 备份/恢复/测试，或主动点击 AI 导出/测试连接时，扩展才会直接与**你自己填写的**服务器或 AI API 通信，绝不经过开发者服务器。本地 JSON 导出严格排除 API Key。
 
@@ -96,15 +96,15 @@
 
 ### ✨ Key Features
 
-* 🎨 **Multi-Color Highlighting with Sentence Context**: Select text to reveal a quick panel with 7 colors, "Highlight & add note", "Copy text", and "Clear all". Highlighting a word or phrase automatically captures its **containing sentence** locally for richer AI export context.
+* 🎨 **Multi-Color Highlighting with Sentence Context**: Select text to reveal a quick panel with 7 colors, "Highlight & add note", "Copy text", and "Clear all". Highlighting a word or phrase automatically captures its **containing sentence** locally (stripping leading glued paragraph numbers and backfilling legacy highlights from the live DOM on export).
 
 * 💾 **Automatic Local Persistence**: Highlights and notes are stored in `chrome.storage.local`, survive reloads and restarts, and restore automatically across standard pages and SPA route changes.
 
 * 📝 **Collapsible Sidebar & Rich-Text Notes**:
 
-  * Attach formatted notes (bold, italic, underline, wavy underline, strikethrough, shading) to any highlight or write a page-level note.
+  * Attach formatted notes (bold, italic, underline, wavy underline, strikethrough, shading) to any highlight or write a page-level note, with an "All / Notes" filter toggle.
 
-  * Highlight cards stay compact and collapsible by default (with read-only previews for noted items); the Page Note box is collapsible (collapsed by default); clicking a link in "All pages" jumps directly to an already-open tab for that page instead of opening a duplicate, and deleting a page uses an inline Confirm / Cancel control to prevent accidental loss.
+  * Highlight cards stay compact and collapsible by default (with read-only previews for noted items); the Page Note box is collapsible (collapsed by default); "All pages" cards only preview existing page notes, clicking a title focuses an already-open tab (including local `file://` HTML pages) and **automatically switches the target tab's sidebar to "Current page"**, and deleting a page uses an inline Confirm / Cancel control to prevent accidental loss.
 
   * Built-in **light / dark theme toggle** in the sidebar header, plus a compact edge pill showing the **extension icon + note count** when collapsed.
 
@@ -112,13 +112,13 @@
 
   * Supports **Gemini, DeepSeek, Groq**, and up to **5 custom OpenAI-compatible endpoints** (including key-free local models on `localhost` / `127.0.0.1`).
 
-  * Save up to **5 custom prompts** with inline pencil renaming and a built-in language-aware default vocabulary prompt (adapts to Chinese / English / Spanish).
+  * Save up to **5 custom prompts** with inline pencil renaming and a built-in language-aware default vocabulary prompt following **Oxford 3000™ (CEFR A1–B2)** defining vocabulary and OALD-style definitions (with concise bilingual anchors in Chinese and Spanish).
 
-  * When exporting **AI-processed highlights** from the sidebar with 2+ prompts configured, pick your prompt inline right inside the export menu (active default marked with a `#D3EF06` left accent bar) and automatically remember it for next time.
+  * When exporting **Highlights + Context + AI** from the sidebar with 2+ prompts configured, pick your prompt inline right inside the export menu (active default marked with a `#D3EF06` left accent bar) and automatically remember it for next time.
 
 * 📥 **Flexible Export & Custom Path**:
 
-  * Export `[Highlights] Title.txt`, `[Highlights and Notes] Title.txt`, or `[AI] Title.md` with up to 160-character smart word-boundary filenames.
+  * Export 4 formats from the menu: **Highlights** (`[Highlights] Title.txt`), **Highlights + Context** (`[Highlights and Context] Title.txt`), **Highlights + Context + Notes** (`[Highlights, Context and Notes] Title.txt`), or **Highlights + Context + AI** (`[AI] Title_ModelID.md`, appending the active Model ID for easy model comparison), with up to 160-character smart word-boundary filenames.
 
   * Configure a custom subfolder inside your Downloads directory or enable the "Save As" dialog in Settings.
 
@@ -170,7 +170,7 @@ Supports text in **open and closed Shadow DOM**, nested components, and slots, w
 
 * Hyliter does **not** collect, upload, or sell any user data. No analytics, tracking, ads, or remote code.
 
-* Highlights, containing sentences, notes, and prompts stay in your browser's local storage.
+* Highlights, containing sentences, notes, and prompts stay in your browser's local storage (the `tabs` permission is used solely to locate and focus an already-open tab—including local `file://` HTML files—when clicked from "All pages").
 
 * External requests happen **only** when you explicitly click a WebDAV or AI button, going directly to the server or API endpoint **you** configured. Local JSON exports strictly exclude API keys.
 
@@ -182,27 +182,27 @@ Supports text in **open and closed Shadow DOM**, nested components, and slots, w
 
 ### ✨ Características Principales
 
-* 🎨 **Múltiples Colores y Captura de Oración**: Selecciona texto para abrir un panel con 7 colores, "Resaltar y añadir nota", "Copiar texto" y "Borrar todo". Al resaltar palabras o frases, captura automáticamente la **oración completa** para dar contexto al exportar con IA.
+* 🎨 **Múltiples Colores y Captura de Oración**: Selecciona texto para abrir un panel con 7 colores, "Resaltar y añadir nota", "Copiar texto" y "Borrar todo". Al resaltar palabras o frases, captura automáticamente la **oración completa** para dar contexto al exportar (limpiando números de párrafo pegados al inicio y recuperando oraciones faltantes desde el DOM actual si hace falta).
 
 * 💾 **Persistencia Local Automática**: Los resaltados y notas se guardan en `chrome.storage.local` y se restauran automáticamente al recargar o cambiar de ruta en SPAs.
 
 * 📝 **Panel Lateral Plegable y Notas con Formato**:
 
-  * Notas con formato (negrita, cursiva, subrayado, ondulado, tachado, sombreado) y nota de página plegable (contraída por defecto).
+  * Notas con formato (negrita, cursiva, subrayado, ondulado, tachado, sombreado) y nota de página plegable (contraída por defecto), junto con el filtro rápido "Todos / Notas".
 
-  * Tarjetas compactas plegables con vista previa de notas; al hacer clic en un enlace en "Todas las páginas" salta directamente a la pestaña ya abierta en lugar de duplicarla; confirmación integrada (Confirmar / Cancelar) al eliminar una página completa; cambio de **tema claro / oscuro** en la cabecera y botón lateral compacto con el **icono de la extensión + contador**.
+  * Tarjetas compactas plegables con vista previa de notas; en "Todas las páginas", solo se muestra vista previa cuando existe una nota de página, al hacer clic en un título salta directamente a la pestaña ya abierta (incluidos archivos HTML locales `file://`) y **cambia automáticamente el panel lateral a "Página actual"**; confirmación integrada (Confirmar / Cancelar) al eliminar una página completa; cambio de **tema claro / oscuro** en la cabecera y botón lateral compacto con el **icono de la extensión + contador**.
 
 * ✨ **Mejora con IA (BYOK / LLM local, opcional)**:
 
   * Compatible con **Gemini, DeepSeek, Groq** y hasta **5 endpoints personalizados compatibles con OpenAI** (incluidos modelos locales en `localhost` / `127.0.0.1` sin API Key).
 
-  * Guarda hasta **5 prompts personalizados** con renombrado integrado y un prompt predeterminado que se adapta al idioma de la interfaz (chino / inglés / español).
+  * Guarda hasta **5 prompts personalizados** con renombrado integrado y un prompt predeterminado adaptado al idioma de la interfaz (chino / inglés / español) basado en el vocabulario básico **Oxford 3000™ (MCER A1–B2)** y estilo del *Oxford Advanced Learner's Dictionary* (con anclaje breve en español o chino).
 
-  * Al exportar **Resaltados procesados con IA** con 2 o más prompts configurados, elige el prompt directamente dentro del menú de exportación (la opción activa se marca con una barra vertical `#D3EF06` a la izquierda) y queda guardada como predeterminada.
+  * Al exportar **Resaltados + Contexto + IA** con 2 o más prompts configurados, elige el prompt directamente dentro del menú de exportación (la opción activa se marca con una barra vertical `#D3EF06` a la izquierda) y queda guardada como predeterminada.
 
 * 📥 **Exportación Flexible y Ruta Personalizada**:
 
-  * Exporta `[Highlights] Título.txt`, `[Highlights and Notes] Título.txt` o `[AI] Título.md` con títulos completos de hasta 160 caracteres.
+  * El menú de exportación ofrece 4 formatos: **Resaltados** (`[Highlights] Título.txt`), **Resaltados + Contexto** (`[Highlights and Context] Título.txt`), **Resaltados + Contexto + Notas** (`[Highlights, Context and Notes] Título.txt`) y **Resaltados + Contexto + IA** (`[AI] Título_ModelID.md`, añadiendo el Model ID activo al final para comparar modelos fácilmente), con títulos de hasta 160 caracteres.
 
   * Configura una subcarpeta dentro de Descargas o activa el diálogo "Guardar como" en Ajustes.
 
@@ -244,7 +244,7 @@ Admite texto en **Shadow DOM abierto y cerrado**, componentes anidados y slots, 
 
 * Hyliter **no** recopila, sube ni vende datos de usuario. Sin analíticas, rastreo, anuncios ni código remoto.
 
-* Los resaltados, oraciones originales, notas y prompts permanecen en el almacenamiento local de tu navegador.
+* Los resaltados, oraciones originales, notas y prompts permanecen en el almacenamiento local de tu navegador (el permiso `tabs` se usa únicamente para localizar y enfocar una pestaña ya abierta—incluidos archivos locales `file://`—al hacer clic desde "Todas las páginas").
 
 * Las solicitudes externas solo ocurren cuando pulsas manualmente un botón de WebDAV o IA, dirigiéndose directamente al servidor o API que **tú** configuraste. Las exportaciones JSON excluyen estrictamente las API keys.
 
