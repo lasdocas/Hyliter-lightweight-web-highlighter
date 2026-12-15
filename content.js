@@ -477,7 +477,7 @@
     return null;
   }
 
-  function sliceSentenceAroundOffset(sourceText, startIdx, endIdx, selectedText) {
+  function sliceSentenceAroundOffset(sourceText, startIdx, endIdx, selectedText, { allowSameAsSelection = false, maxLen = 600 } = {}) {
     if (!sourceText || startIdx < 0 || endIdx <= startIdx) return '';
     const MAX_SCAN = 500;
     const minBound = Math.max(0, startIdx - MAX_SCAN);
@@ -532,7 +532,7 @@
 
     const cleaned = sourceText.slice(s, e).replace(/\s+/g, ' ').trim();
     const normSel = String(selectedText || '').replace(/\s+/g, ' ').trim();
-    if (!cleaned || cleaned === normSel || cleaned.length > 600) return '';
+    if (!cleaned || (!allowSameAsSelection && cleaned === normSel) || cleaned.length > maxLen) return '';
     return cleaned;
   }
 
@@ -562,6 +562,70 @@
       /* 回退到整页组合文本 */
     }
     return sliceSentenceAroundOffset(fallbackFullText, minStart, maxEnd, selectedText);
+  }
+
+  function resolveHighlightSentenceForExport(h) {
+    const existing = String((h && h.sentence) || '').trim();
+    if (existing) return existing;
+
+    const selectedText = String((h && h.text) || '').trim();
+    if (!selectedText) return '';
+
+    try {
+      const marks = [];
+      highlightGroups.get(h.id)?.forEach((spans) => {
+        spans.forEach((s) => {
+          if (s && s.isConnected) marks.push(s);
+        });
+      });
+      if (marks.length) {
+        const ranges = marks.map((s) => {
+          const r = document.createRange();
+          r.selectNodeContents(s);
+          return r;
+        });
+        const firstRange = ranges[0];
+        const lastRange = ranges[ranges.length - 1];
+        const block = findSentenceBlock(firstRange.startContainer);
+        if (block && block.contains(lastRange.endContainer)) {
+          const preRange = document.createRange();
+          preRange.selectNodeContents(block);
+          preRange.setEnd(firstRange.startContainer, firstRange.startOffset);
+          const selStart = preRange.toString().length;
+
+          const endRange = document.createRange();
+          endRange.selectNodeContents(block);
+          endRange.setEnd(lastRange.endContainer, lastRange.endOffset);
+          const selEnd = endRange.toString().length;
+
+          const blockText = block.textContent || '';
+          const extracted = sliceSentenceAroundOffset(blockText, selStart, selEnd, selectedText, {
+            allowSameAsSelection: true,
+            maxLen: 1000,
+          });
+          if (extracted) return extracted;
+        }
+      }
+    } catch (e) {
+      /* 回退到 prefix/suffix 上下文 */
+    }
+
+    const prefix = String((h && h.prefix) || '');
+    const rawText = String((h && h.text) || '');
+    const suffix = String((h && h.suffix) || '');
+    if (prefix || suffix) {
+      const combined = prefix + rawText + suffix;
+      const extracted = sliceSentenceAroundOffset(
+        combined,
+        prefix.length,
+        prefix.length + rawText.length,
+        selectedText,
+        { allowSameAsSelection: false, maxLen: 1000 }
+      );
+      if (extracted) return extracted;
+    }
+
+    return '';
   }
 
   function commonSuffixLen(a, b) {
@@ -3177,12 +3241,24 @@
       }
       const latestPage = getPageRecord(currentPageUrl, false) || page;
       const latestHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
+      let backfilled = false;
       const items = latestHighlights
-        .map((h) => ({
-          text: String(h.text || '').trim(),
-          sentence: String(h.sentence || '').trim(),
-        }))
+        .map((h) => {
+          const text = String(h.text || '').trim();
+          let sentence = String(h.sentence || '').trim();
+          if (!sentence && text) {
+            sentence = resolveHighlightSentenceForExport(h);
+            if (sentence) {
+              h.sentence = sentence;
+              backfilled = true;
+            }
+          }
+          return { text, sentence };
+        })
         .filter((h) => h.text);
+      if (backfilled) {
+        persistData();
+      }
       if (!items.length) {
         showSidebarToast(t('exportEmptyToast'), 'err');
         return;
