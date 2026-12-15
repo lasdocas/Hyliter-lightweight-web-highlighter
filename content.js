@@ -2899,15 +2899,17 @@
     });
   }
 
-  function showSidebarToast(msg, type = 'ok') {
+  function showSidebarToast(msg, type = 'ok', duration = 3500) {
     ensureSidebarHost();
     const toast = sidebarShadow.getElementById('hsToast');
     clearTimeout(sidebarToastTimer);
     toast.textContent = msg;
     toast.className = `hs-toast hs-show ${type === 'err' ? 'hs-err' : 'hs-ok'}`;
-    sidebarToastTimer = setTimeout(() => {
-      toast.className = 'hs-toast';
-    }, 3500);
+    if (duration > 0) {
+      sidebarToastTimer = setTimeout(() => {
+        toast.className = 'hs-toast';
+      }, duration);
+    }
   }
 
   async function triggerQuickBackup() {
@@ -3170,7 +3172,7 @@
 
     const exportCurrentPageAiMd = async (promptId) => {
       if (aiExportRunning) {
-        showSidebarToast(t('exportAiProcessingToast'), 'ok');
+        showSidebarToast(t('exportAiProcessingToast'), 'ok', 0);
         return;
       }
       const latestPage = getPageRecord(currentPageUrl, false) || page;
@@ -3188,7 +3190,7 @@
 
       aiExportRunning = true;
       const pageTitle = (document.title || (latestPage && latestPage.title) || 'Hyliter').trim();
-      showSidebarToast(t('exportAiProcessingToast'), 'ok');
+      showSidebarToast(t('exportAiProcessingToast'), 'ok', 0);
 
       try {
         const res = await chrome.runtime.sendMessage({
@@ -3647,6 +3649,23 @@
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       link.textContent = p.title || p.url;
+      link.addEventListener('click', async (e) => {
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+          return;
+        }
+        e.preventDefault();
+        try {
+          const res = await chrome.runtime.sendMessage({
+            type: 'HYLITER_OPEN_OR_FOCUS_PAGE',
+            url: p.url,
+          });
+          if (!res || !res.ok) {
+            window.open(p.url, '_blank', 'noopener,noreferrer');
+          }
+        } catch (err) {
+          window.open(p.url, '_blank', 'noopener,noreferrer');
+        }
+      });
 
       const urlLine = document.createElement('div');
       urlLine.className = 'hs-page-item-url';

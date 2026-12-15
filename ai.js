@@ -197,6 +197,48 @@
     return candidate;
   }
 
+  function extractPromptsBackup(aiConfig) {
+    const normalized = normalizeAiConfig(aiConfig);
+    return {
+      activePromptId: normalized.activePromptId,
+      prompts: normalized.prompts,
+    };
+  }
+
+  function applyPromptsBackup(curAiRaw, promptsData, strategy = 'merge', lang = 'en') {
+    const curAi = normalizeAiConfig(curAiRaw);
+    if (!promptsData || typeof promptsData !== 'object' || !promptsData.prompts || typeof promptsData.prompts !== 'object') {
+      return curAi;
+    }
+    const impPrompts = promptsData.prompts;
+    const mergedPrompts = {};
+    PROMPT_SLOT_KEYS.forEach((key) => {
+      const impSlot = impPrompts[key];
+      const curSlot = curAi.prompts[key] || { name: '', content: '' };
+      if (strategy === 'overwrite') {
+        mergedPrompts[key] = {
+          name: impSlot && typeof impSlot === 'object' ? String(impSlot.name || '') : '',
+          content: impSlot && typeof impSlot === 'object' ? String(impSlot.content || '') : '',
+        };
+      } else {
+        const hasImp = impSlot && typeof impSlot === 'object' && (String(impSlot.content || '').trim() || String(impSlot.name || '').trim());
+        mergedPrompts[key] = hasImp
+          ? { name: String(impSlot.name || ''), content: String(impSlot.content || '') }
+          : { ...curSlot };
+      }
+    });
+    const nextActivePromptId = PROMPT_SLOT_KEYS.includes(promptsData.activePromptId)
+      ? promptsData.activePromptId
+      : curAi.activePromptId;
+    const activeSlotContent = (mergedPrompts[nextActivePromptId] && mergedPrompts[nextActivePromptId].content) || '';
+    return {
+      ...curAi,
+      activePromptId: nextActivePromptId,
+      prompt: activeSlotContent.trim() ? activeSlotContent : getDefaultPrompt(lang),
+      prompts: mergedPrompts,
+    };
+  }
+
   function getProviderConfig(aiConfig, providerKey) {
     const key = PROVIDER_DEFAULTS[providerKey] ? providerKey : 'gemini';
     const base = PROVIDER_DEFAULTS[key];
@@ -435,6 +477,8 @@
     createDefaultAiConfig,
     normalizeAiConfig,
     getActivePromptContent,
+    extractPromptsBackup,
+    applyPromptsBackup,
     getProviderConfig,
     createDefaultExportConfig,
     normalizeExportSubdir,

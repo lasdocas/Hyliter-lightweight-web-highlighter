@@ -19,6 +19,16 @@ const MENU_TOGGLE_SIDEBAR = 'hyliter-toggle-sidebar';
 const MENU_OPEN_OPTIONS = 'hyliter-open-options';
 const MENU_QUICK_BACKUP = 'hyliter-quick-backup';
 
+function normalizePageUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    u.hash = '';
+    return u.href;
+  } catch (e) {
+    return String(rawUrl || '');
+  }
+}
+
 function createEmptyData() {
   return {
     version: 1,
@@ -49,6 +59,13 @@ async function getHyliterData() {
     return createEmptyData();
   }
   return data;
+}
+
+async function getAiPromptsBackup() {
+  const result = await chrome.storage.local.get({
+    [HyliterAI.AI_CONFIG_KEY]: HyliterAI.createDefaultAiConfig(),
+  });
+  return HyliterAI.extractPromptsBackup(result[HyliterAI.AI_CONFIG_KEY]);
 }
 
 async function getWebdavConfig() {
@@ -255,9 +272,12 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       return;
     }
     try {
-      const lang = await getLanguage();
-      const data = await getHyliterData();
-      const res = await HyliterWebDAV.uploadBackup(config, data, lang);
+      const [lang, data, promptsData] = await Promise.all([
+        getLanguage(),
+        getHyliterData(),
+        getAiPromptsBackup(),
+      ]);
+      const res = await HyliterWebDAV.uploadBackup(config, data, lang, { promptsData });
       await chrome.storage.local.set({
         [WEBDAV_KEY]: { ...config, lastBackupAt: res.exportedAt },
       });
@@ -284,6 +304,58 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message.type === 'HYLITER_OPEN_OR_FOCUS_PAGE') {
+    (async () => {
+      const rawUrl = String(message.url || '').trim();
+      if (!rawUrl) {
+        sendResponse({ ok: false, error: 'Missing url' });
+        return;
+      }
+      const targetNorm = normalizePageUrl(rawUrl);
+      const senderTabId = sender && sender.tab ? sender.tab.id : null;
+      const senderWindowId = sender && sender.tab ? sender.tab.windowId : null;
+      const senderIncognito = sender && sender.tab && typeof sender.tab.incognito === 'boolean'
+        ? sender.tab.incognito
+        : null;
+
+      let matchedTab = null;
+      try {
+        const tabs = await chrome.tabs.query({});
+        const matches = tabs.filter((t) => {
+          if (senderIncognito !== null && t.incognito !== senderIncognito) return false;
+          const candidateUrl = t.url || t.pendingUrl || '';
+          return candidateUrl && normalizePageUrl(candidateUrl) === targetNorm;
+        });
+
+        if (matches.length > 0) {
+          matchedTab =
+            matches.find((t) => senderTabId != null && t.id === senderTabId) ||
+            matches.find((t) => senderWindowId != null && t.windowId === senderWindowId) ||
+            matches[0];
+        }
+      } catch (e) {
+        matchedTab = null;
+      }
+
+      if (matchedTab && matchedTab.id != null) {
+        if (matchedTab.windowId != null) {
+          await chrome.windows.update(matchedTab.windowId, { focused: true }).catch(() => {});
+        }
+        await chrome.tabs.update(matchedTab.id, { active: true });
+        sendResponse({ ok: true, action: 'focused', tabId: matchedTab.id });
+        return;
+      }
+
+      const createOpts = { url: rawUrl, active: true };
+      if (senderWindowId != null) {
+        createOpts.windowId = senderWindowId;
+      }
+      const created = await chrome.tabs.create(createOpts);
+      sendResponse({ ok: true, action: 'created', tabId: created && created.id });
+    })().catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
   if (message.type === 'HYLITER_WEBDAV_TEST') {
     getLanguage()
       .then((lang) => HyliterWebDAV.testConnection(message.config, lang))
@@ -294,10 +366,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'HYLITER_WEBDAV_BACKUP') {
     (async () => {
-      const lang = await getLanguage();
+      const [lang, data, promptsData] = await Promise.all([
+        getLanguage(),
+        getHyliterData(),
+        getAiPromptsBackup(),
+      ]);
       const config = message.config || (await getWebdavConfig());
-      const data = await getHyliterData();
-      const res = await HyliterWebDAV.uploadBackup(config, data, lang);
+      const res = await HyliterWebDAV.uploadBackup(config, data, lang, { promptsData });
       await chrome.storage.local.set({
         [WEBDAV_KEY]: { ...config, lastBackupAt: res.exportedAt },
       });
@@ -320,10 +395,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         nextData = HyliterWebDAV.mergeHyliterData(localData, remote.data);
       }
       const restoredAt = Date.now();
-      await chrome.storage.local.set({
+      const updates = {
         [DATA_KEY]: nextData,
         [WEBDAV_KEY]: { ...config, lastRestoreAt: restoredAt },
-      });
+      };
+      if (remote.promptsData) {
+        const curAiRaw = (await chrome.storage.local.get({
+          [HyliterAI.AI_CONFIG_KEY]: HyliterAI.createDefaultAiConfig(),
+        }))[HyliterAI.AI_CONFIG_KEY];
+        updates[HyliterAI.AI_CONFIG_KEY] = HyliterAI.applyPromptsBackup(
+          curAiRaw,
+          remote.promptsData,
+          strategy,
+          lang
+        );
+      }
+      await chrome.storage.local.set(updates);
       sendResponse({
         ok: true,
         restoredAt,

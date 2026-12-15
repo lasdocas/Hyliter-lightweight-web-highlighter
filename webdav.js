@@ -142,16 +142,20 @@
     }
   }
 
-  async function uploadBackup(config, hyliterData, lang = 'zh-CN') {
+  async function uploadBackup(config, hyliterData, lang = 'zh-CN', extra = {}) {
     const { fileUrl, relPath } = buildTargetUrl(config, lang);
     await ensureParentDirectories(config, lang);
 
+    const hasPrompts = extra && extra.promptsData && typeof extra.promptsData === 'object';
     const payload = {
       app: 'Hyliter',
-      schemaVersion: 1,
+      schemaVersion: hasPrompts ? 2 : 1,
       exportedAt: Date.now(),
       data: hyliterData,
     };
+    if (hasPrompts) {
+      payload.promptsData = extra.promptsData;
+    }
 
     let resp;
     try {
@@ -207,6 +211,19 @@
       remotePath: relPath,
       exportedAt: parsed.exportedAt || Date.now(),
       data,
+      promptsData: extractPromptsData(parsed),
+    };
+  }
+
+  function extractPromptsData(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const pd = raw.promptsData;
+    if (!pd || typeof pd !== 'object' || !pd.prompts || typeof pd.prompts !== 'object') {
+      return null;
+    }
+    return {
+      activePromptId: pd.activePromptId,
+      prompts: pd.prompts,
     };
   }
 
@@ -291,6 +308,7 @@
     uploadBackup,
     downloadBackup,
     extractHyliterData,
+    extractPromptsData,
     mergeHyliterData,
   };
 })(typeof self !== 'undefined' ? self : globalThis);

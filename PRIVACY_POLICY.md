@@ -1,6 +1,6 @@
 # Privacy Policy for Hyliter - Lightweight Web Highlighter
 
-**Last updated: December 14, 2026** · **Applies to extension version 2.2.4 and later**
+**Last updated: December 16, 2026** · **Applies to extension version 2.2.4 and later**
 
 **Hyliter - Lightweight Web Highlighter** ("Hyliter", "the Extension") lets you highlight text on web pages, attach notes to highlights, export highlights as text or AI-processed Markdown, and optionally back up your data to a WebDAV server that you own or choose. This Privacy Policy explains what data the Extension handles, where it is stored, and when (if ever) it leaves your device.
 
@@ -103,7 +103,7 @@ The Extension's use of information is consistent with the Chrome Web Store User 
 | `unlimitedStorage` | Keep large collections of highlights and notes without hitting the default storage quota. |
 | `contextMenus` | Provide the right-click menu on the toolbar icon (Temporary mode, open sidebar, open settings, quick backup) and on the page (toggle sidebar). |
 | `downloads` | Save exported `.txt` highlight/note files and `.md` AI-processed documents to your chosen Downloads subfolder (or open the "Save As" dialog). |
-| Host access to all `http://` and `https://` sites (and a content script that runs on all pages) | Let you select and highlight text on any website you choose to use, restore your saved highlights when you revisit a page, and show the selection panel and notes sidebar. The content script reads page text **locally in your browser** only to apply and re-locate your highlights (and capture the containing sentence of a highlight). Page content is never transmitted to the developer. This access also lets the background service worker reach the WebDAV server or AI API endpoint you manually configure, which can be any address you enter. |
+| Host access to all `http://` and `https://` sites (and a content script that runs on all pages) | Let you select and highlight text on any website you choose to use, restore your saved highlights when you revisit a page, and show the selection panel and notes sidebar. The content script reads page text **locally in your browser** only to apply and re-locate your highlights (and capture the containing sentence of a highlight). Page content is never transmitted to the developer. This access also lets the background service worker reach the WebDAV server or AI API endpoint you manually configure, which can be any address you enter, and check currently open `http://` / `https://` tab URLs locally in memory when you click a link in the "All pages" sidebar so it can focus an already-open tab instead of opening a duplicate (open tab URLs are never stored or transmitted). |
 
 The Extension also exposes its stylesheet (`content.css`) and icon (`ico48.png`) to web pages as web-accessible resources (with `use_dynamic_url: true`) so highlight styling and the sidebar/edge-button icon can render cleanly inside pages and Shadow DOM components. They expose no user data.
 
@@ -135,4 +135,4 @@ We may update this Privacy Policy as the Extension changes. The "Last updated" d
 
 ## 11. Contact Us
 
-If you have any questions about this Privacy Policy or Hyliter, please open an issue on our official GitHub repository: <https://github.com/lasdocas/Hyliter-lightweight-web-highlighter>
+If you have any questions about this Privacy Policy or Hyliter, please open an issue on our official GitHub repository: [https://github.com/lasdocas/Hyliter-lightweight-web-highlighter](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Flasdocas%2FHyliter-lightweight-web-highlighter)

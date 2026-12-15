@@ -1,14 +1,8 @@
 # Hyliter - Lightweight Web Highlighter
 
-<p align="center">
-<a href="#简体中文">简体中文</a> |
-<a href="#english">English</a> |
-<a href="#español">Español</a>
-</p>
+[简体中文](#简体中文) | [English](#english) | [Español](#español)
 
-<p align="center">
-<em>A fast, local-first web highlighter with collapsible sidebar notes, TXT & AI Markdown export, and optional WebDAV backup.</em>
-</p>
+*A fast, local-first web highlighter with collapsible sidebar notes, TXT & AI Markdown export, and optional WebDAV backup.*
 
 ## 简体中文
 
@@ -24,7 +18,7 @@
 
   * 支持为任意高亮添加富文本笔记（加粗、斜体、下划线、波浪线、删除线、字符底纹）及页面级笔记。
 
-  * 高亮卡片默认紧凑单行折叠（有笔记的条目展示只读预览），页面笔记支持一键展开/收起（默认折叠）；「全部页面」删除记录提供原地「确定 / 取消」二次确认，防止误删。
+  * 高亮卡片默认紧凑单行折叠（有笔记的条目展示只读预览），页面笔记支持一键展开/收起（默认折叠）；「全部页面」点击链接时若该网页已打开则直接跳转至原标签页（避免重复打开），删除记录提供原地「确定 / 取消」二次确认，防止误删。
 
   * 侧边栏顶栏内置**浅色 / 深色模式切换**；侧边栏收起后，屏幕边缘以**插件图标 + 笔记数量**形式常驻，点击即可展开。
 
@@ -110,7 +104,7 @@
 
   * Attach formatted notes (bold, italic, underline, wavy underline, strikethrough, shading) to any highlight or write a page-level note.
 
-  * Highlight cards stay compact and collapsible by default (with read-only previews for noted items); the Page Note box is collapsible (collapsed by default); deleting a page in "All pages" uses an inline Confirm / Cancel control to prevent accidental loss.
+  * Highlight cards stay compact and collapsible by default (with read-only previews for noted items); the Page Note box is collapsible (collapsed by default); clicking a link in "All pages" jumps directly to an already-open tab for that page instead of opening a duplicate, and deleting a page uses an inline Confirm / Cancel control to prevent accidental loss.
 
   * Built-in **light / dark theme toggle** in the sidebar header, plus a compact edge pill showing the **extension icon + note count** when collapsed.
 
@@ -196,7 +190,7 @@ Supports text in **open and closed Shadow DOM**, nested components, and slots, w
 
   * Notas con formato (negrita, cursiva, subrayado, ondulado, tachado, sombreado) y nota de página plegable (contraída por defecto).
 
-  * Tarjetas compactas plegables con vista previa de notas; confirmación integrada (Confirmar / Cancelar) al eliminar una página completa; cambio de **tema claro / oscuro** en la cabecera y botón lateral compacto con el **icono de la extensión + contador**.
+  * Tarjetas compactas plegables con vista previa de notas; al hacer clic en un enlace en "Todas las páginas" salta directamente a la pestaña ya abierta en lugar de duplicarla; confirmación integrada (Confirmar / Cancelar) al eliminar una página completa; cambio de **tema claro / oscuro** en la cabecera y botón lateral compacto con el **icono de la extensión + contador**.
 
 * ✨ **Mejora con IA (BYOK / LLM local, opcional)**:
 
@@ -258,4 +252,4 @@ Admite texto en **Shadow DOM abierto y cerrado**, componentes anidados y slots, 
 
 ## 📄 License
 
-MIT License © 2026 [lasdocas](https://github.com/lasdocas)
+MIT License © 2026 [lasdocas](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Flasdocas)
