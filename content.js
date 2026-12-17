@@ -16,6 +16,87 @@
   const DATA_KEY = 'hyliterData';
   const LAST_COLOR_KEY = 'hyliterLastColorIndex';
   const SIDEBAR_THEME_KEY = 'hyliterSidebarTheme';
+  const EXT_TOOLS_KEY = 'hyliterExtToolsConfig';
+  const EXPORT_FILTER_KEY = 'hyliterExportFilter';
+  const DEFAULT_EXT_TOOLS = {
+    enabled: false,
+  };
+  let extToolsConfig = { ...DEFAULT_EXT_TOOLS };
+  let exportFilterState = {
+    disabledColors: [],
+    disableUnderline: false,
+    disableWavy: false,
+  };
+
+  function normalizeExtToolsConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      enabled: !!src.enabled,
+    };
+  }
+
+  function normalizeExportFilter(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const disabled = Array.isArray(src.disabledColors)
+      ? [...new Set(src.disabledColors.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < LIGHT_COLORS.length))]
+      : [];
+    return {
+      disabledColors: disabled,
+      disableUnderline: !!src.disableUnderline,
+      disableWavy: !!src.disableWavy,
+    };
+  }
+
+  let isWritingExportFilter = false;
+  function persistExportFilter() {
+    isWritingExportFilter = true;
+    chrome.storage.local.set({ [EXPORT_FILTER_KEY]: exportFilterState })
+      .catch(() => {})
+      .finally(() => {
+        setTimeout(() => { isWritingExportFilter = false; }, 120);
+      });
+  }
+
+  function getMarkType(record) {
+    if (record && (record.markType === 'underline' || record.markType === 'wavy')) {
+      return record.markType;
+    }
+    return 'highlight';
+  }
+
+  function getLineColorForMode(usedMode) {
+    return usedMode === 'dark' ? '#FFFFFF' : '#000000';
+  }
+
+  function getColorIndexForHighlight(h) {
+    if (!h) return -1;
+    const lc = String(h.lightColor || '').toUpperCase();
+    if (lc) {
+      const idx = LIGHT_COLORS.findIndex((c) => c.toUpperCase() === lc);
+      if (idx >= 0) return idx;
+    }
+    const dc = String(h.darkColor || '').toUpperCase();
+    if (dc) {
+      const idx = DARK_COLORS.findIndex((c) => c.toUpperCase() === dc);
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  }
+
+  function isHighlightAllowedForExport(h) {
+    const mt = getMarkType(h);
+    if (mt === 'underline') {
+      return !(extToolsConfig.enabled && exportFilterState.disableUnderline);
+    }
+    if (mt === 'wavy') {
+      return !(extToolsConfig.enabled && exportFilterState.disableWavy);
+    }
+    const idx = getColorIndexForHighlight(h);
+    if (idx >= 0 && exportFilterState.disabledColors.includes(idx)) {
+      return false;
+    }
+    return true;
+  }
   const LANG_KEY = (typeof HyliterI18n !== 'undefined' && HyliterI18n.LANG_KEY) || 'hyliterLanguage';
   let currentLang = (typeof HyliterI18n !== 'undefined' && HyliterI18n.DEFAULT_LANG) || 'zh-CN';
 
@@ -1043,6 +1124,17 @@
     panelEl.classList.toggle('twh-theme-light', mode === 'light');
     panelEl.classList.toggle('twh-theme-dark', mode === 'dark');
 
+    const extButtonsHtml = extToolsConfig.enabled
+      ? `<div class="twh-ext-mark-group">
+          <button class="twh-line-btn" data-action="mark-underline" title="${t('panelUnderlineTip')}">
+            <span class="twh-line-btn-glyph" style="text-decoration: underline solid currentColor; text-decoration-thickness: 1.2px;">U</span>
+          </button>
+          <button class="twh-line-btn" data-action="mark-wavy" title="${t('panelWavyTip')}">
+            <span class="twh-line-btn-glyph" style="text-decoration: underline wavy currentColor; text-decoration-thickness: 1px;">W</span>
+          </button>
+        </div>`
+      : '';
+
     panelEl.innerHTML = `
       <div class="twh-arrow"></div>
       <div class="twh-row twh-row-swatches">
@@ -1050,6 +1142,7 @@
           const dc = DARK_COLORS[i];
           return `<button class="twh-swatch" data-action="mark" data-color-index="${i}" data-color-light="${lc}" data-color-dark="${dc}" style="background: linear-gradient(135deg, ${lc} 50%, ${dc} 50%); background-clip: padding-box; -webkit-background-clip: padding-box;" title="${t('shortcutTip', { n: i + 1 })}"></button>`;
         }).join('')}
+        ${extButtonsHtml}
         <div class="twh-actions-group">
           ${tempOnly ? '' : `<button class="twh-btn" data-action="note" title="${t('panelNoteTip')}">${NOTE_ICON_SVG}</button>`}
           <button class="twh-btn" data-action="copy" title="${t('panelCopyTip')}">${COPY_ICON_SVG}</button>
@@ -1093,7 +1186,12 @@
         lastColorIndex = idx;
         chrome.storage.local.set({ [LAST_COLOR_KEY]: idx }).catch(() => {});
       }
-      if (savedSelection) highlightSelection(savedSelection, ds.colorLight, ds.colorDark);
+      if (savedSelection) highlightSelection(savedSelection, ds.colorLight, ds.colorDark, 'highlight');
+      hidePanel();
+      clearSelection();
+    } else if (action === 'mark-underline' || action === 'mark-wavy') {
+      const mt = action === 'mark-wavy' ? 'wavy' : 'underline';
+      if (savedSelection) highlightSelection(savedSelection, '', '', mt);
       hidePanel();
       clearSelection();
     }
@@ -1250,7 +1348,31 @@
 
   let highlightHistory = [];
 
-  function applyRangesHighlight(ranges, lightColor, darkColor, groupId, forcedMode = null, hasNote = false) {
+  function applySpanVisualStyle(span, { markType, bgColor, fgColor }) {
+    const mt = (markType === 'underline' || markType === 'wavy') ? markType : 'highlight';
+    span.dataset.twhType = mt;
+    if (mt === 'underline' || mt === 'wavy') {
+      const usedMode = span.dataset.twhMode === 'dark' ? 'dark' : 'light';
+      const lineColor = getLineColorForMode(usedMode);
+      span.style.backgroundColor = 'transparent';
+      span.style.color = '';
+      span.style.textDecorationLine = 'underline';
+      span.style.textDecorationStyle = mt === 'wavy' ? 'wavy' : 'solid';
+      span.style.textDecorationColor = lineColor;
+      span.style.textDecorationThickness = mt === 'wavy' ? '1px' : '1.2px';
+      span.style.textUnderlineOffset = '3px';
+    } else {
+      span.style.backgroundColor = bgColor;
+      span.style.color = fgColor;
+      span.style.textDecorationLine = '';
+      span.style.textDecorationStyle = '';
+      span.style.textDecorationColor = '';
+      span.style.textDecorationThickness = '';
+      span.style.textUnderlineOffset = '';
+    }
+  }
+
+  function applyRangesHighlight(ranges, lightColor, darkColor, groupId, forcedMode = null, hasNote = false, markType = 'highlight') {
     const parts = ranges.map((range) => ({
       node: range.startContainer,
       start: range.startOffset,
@@ -1258,6 +1380,7 @@
       mode: forcedMode || detectModeForRange(range),
     }));
     let primaryMode = parts[0] ? parts[0].mode : 'light';
+    let markedLast = false;
 
     parts.reverse().forEach(({ node, start, end, mode: usedMode }) => {
       if (!node.isConnected || node.nodeType !== Node.TEXT_NODE || start >= end || end > node.length ||
@@ -1271,7 +1394,9 @@
       const tail = end < target.nodeValue.length ? target.splitText(end) : null;
       if (start > 0) target = target.splitText(start);
 
-      const span = wrapWithHighlight(target, bgColor, fgColor, groupId, usedMode, hasNote);
+      const isLast = !markedLast;
+      markedLast = true;
+      const span = wrapWithHighlight(target, bgColor, fgColor, groupId, usedMode, hasNote, markType, isLast);
       if (manualSlot) {
         const replacements = [...(start > 0 ? [node] : []), span, ...(tail ? [tail] : [])];
         manualSlot.assign(...assigned.flatMap((item) => item === node ? replacements : [item]));
@@ -1282,10 +1407,11 @@
     return primaryMode;
   }
 
-  function highlightSelection(snapshot, lightColor, darkColor) {
+  function highlightSelection(snapshot, lightColor, darkColor, markType = 'highlight') {
+    const mt = (markType === 'underline' || markType === 'wavy') ? markType : 'highlight';
     const anchor = buildAnchorFromRanges(snapshot.ranges);
     const groupId = makeGroupId();
-    const usedMode = applyRangesHighlight(snapshot.ranges, lightColor, darkColor, groupId, null, false);
+    const usedMode = applyRangesHighlight(snapshot.ranges, lightColor, darkColor, groupId, null, false, mt);
 
     if (highlightGroups.has(groupId)) {
       highlightHistory.push(groupId);
@@ -1301,10 +1427,12 @@
           textStart: anchor.textStart,
           textEnd: anchor.textEnd,
           sentence: anchor.sentence || '',
-          lightColor,
-          darkColor,
+          markType: mt,
+          lightColor: mt === 'highlight' ? lightColor : '',
+          darkColor: mt === 'highlight' ? darkColor : '',
           mode: usedMode,
           note: '',
+          order: page.highlights.length,
           createdAt: Date.now(),
           updatedAt: Date.now(),
         });
@@ -1316,18 +1444,18 @@
     return null;
   }
 
-  function wrapWithHighlight(textNode, bgColor, fgColor, groupId, usedMode, hasNote) {
+  function wrapWithHighlight(textNode, bgColor, fgColor, groupId, usedMode, hasNote, markType = 'highlight', isLast = false) {
     const span = document.createElement('span');
     span.className = HL_CLASS;
-    span.style.backgroundColor = bgColor;
-    span.style.color = fgColor;
     span.style.borderRadius = '2px';
     span.style.boxDecorationBreak = 'clone';
     span.style.webkitBoxDecorationBreak = 'clone';
     span.style.cursor = 'pointer';
     span.dataset.twhGroup = groupId;
     span.dataset.twhMode = usedMode === 'dark' ? 'dark' : 'light';
+    if (isLast) span.dataset.twhLast = '1';
     if (hasNote) span.dataset.twhHasNote = '1';
+    applySpanVisualStyle(span, { markType, bgColor, fgColor });
     textNode.parentNode.insertBefore(span, textNode);
     span.appendChild(textNode);
     const root = span.getRootNode();
@@ -1339,21 +1467,43 @@
     return span;
   }
 
-  function updateGroupVisuals(groupId, { lightColor, darkColor, hasNote } = {}) {
+  function updateGroupVisuals(groupId, { lightColor, darkColor, hasNote, markType } = {}) {
     const selector = '.' + HL_CLASS + '[data-twh-group="' + CSS.escape(groupId) + '"]';
     const marks = new Set(queryAllRoots(selector));
     highlightGroups.get(groupId)?.forEach((spans) => spans.forEach((s) => marks.add(s)));
 
     marks.forEach((span) => {
-      if (lightColor && darkColor) {
+      const effectiveType = markType || span.dataset.twhType || 'highlight';
+      if (effectiveType === 'underline' || effectiveType === 'wavy') {
+        applySpanVisualStyle(span, { markType: effectiveType, bgColor: '', fgColor: '' });
+      } else if (lightColor && darkColor) {
         const usedMode = span.dataset.twhMode === 'dark' ? 'dark' : 'light';
-        span.style.backgroundColor = usedMode === 'light' ? lightColor : darkColor;
-        span.style.color = usedMode === 'light' ? darkColor : lightColor;
+        applySpanVisualStyle(span, {
+          markType: 'highlight',
+          bgColor: usedMode === 'light' ? lightColor : darkColor,
+          fgColor: usedMode === 'light' ? darkColor : lightColor,
+        });
       }
       if (typeof hasNote === 'boolean') {
         if (hasNote) span.dataset.twhHasNote = '1';
         else delete span.dataset.twhHasNote;
       }
+    });
+  }
+
+  function refreshUnderlineVisualsInDom() {
+    const marks = new Set(queryAllRoots('.' + HL_CLASS + '[data-twh-type="underline"], .' + HL_CLASS + '[data-twh-type="wavy"]'));
+    highlightGroups.forEach((roots) => {
+      roots.forEach((spans) => {
+        spans.forEach((span) => {
+          if (span.dataset.twhType === 'underline' || span.dataset.twhType === 'wavy') {
+            marks.add(span);
+          }
+        });
+      });
+    });
+    marks.forEach((span) => {
+      applySpanVisualStyle(span, { markType: span.dataset.twhType, bgColor: '', fgColor: '' });
     });
   }
 
@@ -1422,9 +1572,11 @@
     let restoredCount = 0;
     page.highlights.forEach((record) => {
       if (!record || !record.id || !record.text) return;
+      const mt = getMarkType(record);
       if (highlightGroups.has(record.id)) {
         // 已存在于 DOM 中，仅同步颜色与笔记下划线状态
         updateGroupVisuals(record.id, {
+          markType: mt,
           lightColor: record.lightColor,
           darkColor: record.darkColor,
           hasNote: !!(record.note && record.note.trim()),
@@ -1439,11 +1591,12 @@
       if (!ranges.length) return;
       applyRangesHighlight(
         ranges,
-        record.lightColor || LIGHT_COLORS[2],
-        record.darkColor || DARK_COLORS[2],
+        mt === 'highlight' ? (record.lightColor || LIGHT_COLORS[2]) : '',
+        mt === 'highlight' ? (record.darkColor || DARK_COLORS[2]) : '',
         record.id,
         record.mode || null,
-        !!(record.note && record.note.trim())
+        !!(record.note && record.note.trim()),
+        mt
       );
       if (highlightGroups.has(record.id)) {
         restoredCount += 1;
@@ -1680,9 +1833,13 @@
     if (notePopoverEl) removeFloatingElement(notePopoverEl);
 
     const markMode = mark.dataset.twhMode === 'dark' ? 'dark' : 'light';
-    const dotColor = markMode === 'dark'
-      ? (record.darkColor || DARK_COLORS[2])
-      : (record.lightColor || LIGHT_COLORS[2]);
+    const recordMarkType = getMarkType(record);
+    const isLineMark = recordMarkType === 'underline' || recordMarkType === 'wavy';
+    const dotColor = isLineMark
+      ? getLineColorForMode(markMode)
+      : (markMode === 'dark'
+          ? (record.darkColor || DARK_COLORS[2])
+          : (record.lightColor || LIGHT_COLORS[2]));
 
     notePopoverGroupId = record.id;
     notePopoverEditing = !!editing;
@@ -1703,9 +1860,16 @@
 
     const dot = document.createElement('button');
     dot.type = 'button';
-    dot.className = 'twh-note-popover-dot';
-    dot.style.backgroundColor = dotColor;
-    dot.title = t('changeColorTip');
+    dot.className = 'twh-note-popover-dot' + (isLineMark ? ' twh-dot-locked' : '');
+    if (isLineMark) {
+      dot.style.backgroundColor = 'transparent';
+      dot.style.borderColor = dotColor;
+      dot.style.borderWidth = '2px';
+      dot.title = recordMarkType === 'wavy' ? t('extToolsWavyColorLabel') : t('extToolsUnderlineColorLabel');
+    } else {
+      dot.style.backgroundColor = dotColor;
+      dot.title = t('changeColorTip');
+    }
 
     const colorPicker = document.createElement('div');
     colorPicker.className = 'twh-note-color-picker';
@@ -1741,12 +1905,14 @@
     };
 
     dot.addEventListener('mousedown', (ev) => ev.stopPropagation());
-    dot.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const willOpen = !colorPicker.classList.contains('twh-open');
-      if (willOpen) renderColorPickerOptions();
-      colorPicker.classList.toggle('twh-open', willOpen);
-    });
+    if (!isLineMark) {
+      dot.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const willOpen = !colorPicker.classList.contains('twh-open');
+        if (willOpen) renderColorPickerOptions();
+        colorPicker.classList.toggle('twh-open', willOpen);
+      });
+    }
     colorPicker.addEventListener('mousedown', (ev) => ev.stopPropagation());
 
     dotWrap.appendChild(dot);
@@ -2607,7 +2773,7 @@
       position: absolute;
       right: 0;
       top: calc(100% + 5px);
-      min-width: 136px;
+      min-width: 184px;
       padding: 4px;
       border-radius: 8px;
       border: 1px solid var(--border);
@@ -2617,6 +2783,83 @@
       flex-direction: column;
       gap: 2px;
       z-index: 20;
+    }
+    .hs-export-filter-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 5px 6px 6px;
+      margin-bottom: 2px;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .hs-export-swatch {
+      position: relative;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(0, 0, 0, 0.18);
+      padding: 0;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+    .hs-root.hs-dark .hs-export-swatch {
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+    .hs-export-swatch:hover {
+      transform: scale(1.15);
+    }
+    .hs-export-swatch.hs-off {
+      opacity: 0.26;
+      filter: grayscale(0.4);
+    }
+    .hs-export-swatch.hs-off::after,
+    .hs-export-line-toggle.hs-off::after {
+      content: '';
+      position: absolute;
+      left: 1px;
+      right: 1px;
+      top: 50%;
+      height: 1.5px;
+      background: var(--text);
+      transform: translateY(-50%) rotate(-45deg);
+      pointer-events: none;
+    }
+    .hs-export-filter-divider {
+      width: 1px;
+      height: 14px;
+      background: var(--border);
+      margin: 0 1px;
+      flex-shrink: 0;
+    }
+    .hs-export-line-toggle {
+      position: relative;
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1;
+      padding: 0;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: transform 0.12s ease, opacity 0.12s ease, background 0.12s ease;
+    }
+    .hs-export-line-toggle:hover {
+      background: var(--bg-subtle);
+      transform: scale(1.1);
+    }
+    .hs-export-line-toggle.hs-off {
+      opacity: 0.28;
     }
     .hs-root.hs-dark .hs-export-menu {
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
@@ -2730,13 +2973,22 @@
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
+      transition: box-shadow 0.15s ease, opacity 0.15s ease;
+    }
+    .hs-card.hs-card-line {
+      background: transparent;
+    }
+    .hs-card.hs-dragging {
+      opacity: 0.58;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+      z-index: 5;
     }
     .hs-card.hs-focused {
       border-color: var(--text);
       box-shadow: 0 0 0 1px var(--text);
     }
     .hs-quote {
-      padding: 5px 6px 5px 10px;
+      padding: 5px 6px 5px 8px;
       background: #FFF2B8;
       color: var(--text);
       font-size: 12.5px;
@@ -2746,10 +2998,41 @@
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
-      gap: 6px;
+      gap: 5px;
     }
     .hs-quote:hover {
       filter: brightness(0.97);
+    }
+    .hs-card.hs-card-line .hs-quote {
+      background: transparent;
+    }
+    .hs-card.hs-card-line .hs-quote:hover {
+      filter: none;
+      background: var(--bg-subtle);
+    }
+    .hs-drag-handle {
+      flex-shrink: 0;
+      width: 14px;
+      height: 18px;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      opacity: 0.42;
+      cursor: grab;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      margin-left: -2px;
+      touch-action: none;
+      transition: opacity 0.14s ease;
+    }
+    .hs-drag-handle:hover {
+      opacity: 0.9;
+    }
+    .hs-card.hs-dragging .hs-drag-handle {
+      cursor: grabbing;
+      opacity: 1;
     }
     .hs-quote-text {
       flex: 1;
@@ -3243,11 +3526,12 @@
 
     const exportCurrentPageTxt = async ({ includeSentence = false, includeNotes = false } = {}) => {
       const latestPage = getPageRecord(currentPageUrl, false) || page;
-      const latestHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
+      const allHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
+      const latestHighlights = allHighlights.filter(isHighlightAllowedForExport);
       const pageNoteText = (latestPage && latestPage.pageNote || '').trim();
 
       if (!latestHighlights.length && !(includeNotes && pageNoteText)) {
-        showSidebarToast(t('exportEmptyToast'), 'err');
+        showSidebarToast(allHighlights.length ? t('exportFilteredEmptyToast') : t('exportEmptyToast'), 'err');
         return;
       }
 
@@ -3315,7 +3599,8 @@
         return;
       }
       const latestPage = getPageRecord(currentPageUrl, false) || page;
-      const latestHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
+      const allHighlights = (latestPage && Array.isArray(latestPage.highlights)) ? latestPage.highlights : [];
+      const latestHighlights = allHighlights.filter(isHighlightAllowedForExport);
       let backfilled = false;
       const composedCache = { value: null };
       const items = latestHighlights
@@ -3348,7 +3633,7 @@
         persistData();
       }
       if (!items.length) {
-        showSidebarToast(t('exportEmptyToast'), 'err');
+        showSidebarToast(allHighlights.length ? t('exportFilteredEmptyToast') : t('exportEmptyToast'), 'err');
         return;
       }
 
@@ -3415,6 +3700,7 @@
           <span>${t('exportBtn')}</span>
         </button>
         <div class="hs-export-menu" id="hsExportMenu" role="menu">
+          <div class="hs-export-filter-row" id="hsExportFilterRow"></div>
           <button type="button" class="hs-export-item" data-export-mode="highlights" role="menuitem">${t('exportHighlightsOnly')}</button>
           <button type="button" class="hs-export-item" data-export-mode="highlights-context" role="menuitem">${t('exportHighlightsAndSentence')}</button>
           <button type="button" class="hs-export-item" data-export-mode="both" role="menuitem">${t('exportHighlightsAndNotes')}</button>
@@ -3437,6 +3723,71 @@
 
     const exportBtn = toolbar.querySelector('#hsExportBtn');
     const exportMenu = toolbar.querySelector('#hsExportMenu');
+    const exportFilterRow = toolbar.querySelector('#hsExportFilterRow');
+
+    const renderExportFilterRow = () => {
+      if (!exportFilterRow) return;
+      const dark = getEffectiveSidebarTheme() === 'dark';
+      exportFilterRow.innerHTML = '';
+
+      LIGHT_COLORS.forEach((lc, idx) => {
+        const dc = DARK_COLORS[idx];
+        const isOff = exportFilterState.disabledColors.includes(idx);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'hs-export-swatch' + (isOff ? ' hs-off' : '');
+        btn.style.background = dark ? dc : lc;
+        btn.title = t('exportFilterColorTip');
+        btn.setAttribute('aria-pressed', isOff ? 'false' : 'true');
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const cur = new Set(exportFilterState.disabledColors);
+          if (cur.has(idx)) cur.delete(idx);
+          else cur.add(idx);
+          exportFilterState = { ...exportFilterState, disabledColors: [...cur] };
+          persistExportFilter();
+          renderExportFilterRow();
+        });
+        exportFilterRow.appendChild(btn);
+      });
+
+      if (extToolsConfig.enabled) {
+        const div = document.createElement('span');
+        div.className = 'hs-export-filter-divider';
+        exportFilterRow.appendChild(div);
+
+        const uOff = !!exportFilterState.disableUnderline;
+        const uBtn = document.createElement('button');
+        uBtn.type = 'button';
+        uBtn.className = 'hs-export-line-toggle' + (uOff ? ' hs-off' : '');
+        uBtn.title = t('exportFilterUnderlineTip');
+        uBtn.setAttribute('aria-pressed', uOff ? 'false' : 'true');
+        uBtn.innerHTML = `<span style="text-decoration: underline solid currentColor; text-decoration-thickness: 1.2px; text-underline-offset: 2px;">U</span>`;
+        uBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          exportFilterState = { ...exportFilterState, disableUnderline: !exportFilterState.disableUnderline };
+          persistExportFilter();
+          renderExportFilterRow();
+        });
+        exportFilterRow.appendChild(uBtn);
+
+        const wOff = !!exportFilterState.disableWavy;
+        const wBtn = document.createElement('button');
+        wBtn.type = 'button';
+        wBtn.className = 'hs-export-line-toggle' + (wOff ? ' hs-off' : '');
+        wBtn.title = t('exportFilterWavyTip');
+        wBtn.setAttribute('aria-pressed', wOff ? 'false' : 'true');
+        wBtn.innerHTML = `<span style="text-decoration: underline wavy currentColor; text-decoration-thickness: 1px; text-underline-offset: 2px;">W</span>`;
+        wBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          exportFilterState = { ...exportFilterState, disableWavy: !exportFilterState.disableWavy };
+          persistExportFilter();
+          renderExportFilterRow();
+        });
+        exportFilterRow.appendChild(wBtn);
+      }
+    };
+    renderExportFilterRow();
     const exportAiItem = toolbar.querySelector('#hsExportAiItem');
     const exportAiSublist = toolbar.querySelector('#hsExportAiSublist');
     let configuredPromptSlots = [];
@@ -3501,6 +3852,7 @@
           });
         }
       }
+      renderExportFilterRow();
       exportMenu.classList.add('hs-open');
       exportBtn.setAttribute('aria-expanded', 'true');
     });
@@ -3566,17 +3918,105 @@
     cardList.className = 'hs-card-list';
     container.appendChild(cardList);
 
+    const canDragReorder = !sidebarFilterNotesOnly && visibleList.length > 1;
+    const DRAG_HANDLE_SVG = '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.2"></circle><circle cx="10.5" cy="3.5" r="1.2"></circle><circle cx="5.5" cy="8" r="1.2"></circle><circle cx="10.5" cy="8" r="1.2"></circle><circle cx="5.5" cy="12.5" r="1.2"></circle><circle cx="10.5" cy="12.5" r="1.2"></circle></svg>';
+
+    const startCardDrag = (card, startEvent) => {
+      if (startEvent.button !== 0) return;
+      startEvent.preventDefault();
+      startEvent.stopPropagation();
+
+      const scrollHost = sidebarShadow && sidebarShadow.getElementById('hsBody');
+      const initialIds = [...cardList.children].map((el) => el.dataset.hlId);
+      card.classList.add('hs-dragging');
+
+      const onMove = (ev) => {
+        ev.preventDefault();
+        const pointerY = ev.clientY;
+
+        // 接近侧边栏上下边缘时自动平滑滚动
+        if (scrollHost) {
+          const rect = scrollHost.getBoundingClientRect();
+          if (pointerY < rect.top + 36) {
+            scrollHost.scrollTop -= 10;
+          } else if (pointerY > rect.bottom - 36) {
+            scrollHost.scrollTop += 10;
+          }
+        }
+
+        const siblings = [...cardList.children].filter((el) => el !== card);
+        let inserted = false;
+        for (const sib of siblings) {
+          const r = sib.getBoundingClientRect();
+          if (pointerY < r.top + r.height / 2) {
+            cardList.insertBefore(card, sib);
+            inserted = true;
+            break;
+          }
+        }
+        if (!inserted) {
+          cardList.appendChild(card);
+        }
+      };
+
+      const finishDrag = () => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', finishDrag, true);
+        window.removeEventListener('pointercancel', finishDrag, true);
+        card.classList.remove('hs-dragging');
+
+        const nextIds = [...cardList.children].map((el) => el.dataset.hlId);
+        const changed = nextIds.length === initialIds.length && nextIds.some((id, idx) => id !== initialIds[idx]);
+        if (changed) {
+          const latestPage = getPageRecord(currentPageUrl, false);
+          if (latestPage && Array.isArray(latestPage.highlights)) {
+            const byId = new Map(latestPage.highlights.map((h) => [h.id, h]));
+            const reordered = [];
+            nextIds.forEach((id) => {
+              const rec = byId.get(id);
+              if (rec) {
+                reordered.push(rec);
+                byId.delete(id);
+              }
+            });
+            // 兜底保留任何未在列表中的记录
+            byId.forEach((rec) => reordered.push(rec));
+            const now = Date.now();
+            reordered.forEach((rec, idx) => {
+              rec.order = idx;
+            });
+            latestPage.highlights = reordered;
+            latestPage.updatedAt = now;
+            persistData();
+          }
+        }
+      };
+
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', finishDrag, true);
+      window.addEventListener('pointercancel', finishDrag, true);
+    };
+
     visibleList.forEach((item) => {
       if (focusHighlightId === item.id) {
         expandedCardIds.add(item.id);
       }
 
+      const itemMarkType = getMarkType(item);
+      const isLineMark = itemMarkType === 'underline' || itemMarkType === 'wavy';
+      const lineColor = isLineMark ? getLineColorForMode(isDark ? 'dark' : 'light') : '';
+
       const card = document.createElement('div');
-      card.className = 'hs-card' + (focusHighlightId === item.id ? ' hs-focused' : '');
+      card.dataset.hlId = item.id;
+      card.className = 'hs-card'
+        + (isLineMark ? ' hs-card-line ' + (itemMarkType === 'wavy' ? 'hs-card-wavy' : 'hs-card-underline') : '')
+        + (focusHighlightId === item.id ? ' hs-focused' : '');
 
       const quote = document.createElement('div');
       quote.className = 'hs-quote';
-      quote.style.background = isDark ? (item.darkColor || DARK_COLORS[2]) : (item.lightColor || LIGHT_COLORS[2]);
+      quote.style.background = isLineMark
+        ? 'transparent'
+        : (isDark ? (item.darkColor || DARK_COLORS[2]) : (item.lightColor || LIGHT_COLORS[2]));
       quote.title = t('quoteScrollTip');
       quote.addEventListener('click', () => {
         if (!scrollToHighlight(item.id)) {
@@ -3584,9 +4024,28 @@
         }
       });
 
+      if (canDragReorder) {
+        const dragHandle = document.createElement('button');
+        dragHandle.type = 'button';
+        dragHandle.className = 'hs-drag-handle';
+        dragHandle.title = t('dragReorderTip');
+        dragHandle.setAttribute('aria-label', t('dragReorderTip'));
+        dragHandle.innerHTML = DRAG_HANDLE_SVG;
+        dragHandle.addEventListener('click', (ev) => ev.stopPropagation());
+        dragHandle.addEventListener('pointerdown', (ev) => startCardDrag(card, ev));
+        quote.appendChild(dragHandle);
+      }
+
       const quoteText = document.createElement('span');
       quoteText.className = 'hs-quote-text';
       quoteText.textContent = item.text;
+      if (isLineMark) {
+        quoteText.style.textDecorationLine = 'underline';
+        quoteText.style.textDecorationStyle = itemMarkType === 'wavy' ? 'wavy' : 'solid';
+        quoteText.style.textDecorationColor = lineColor;
+        quoteText.style.textDecorationThickness = itemMarkType === 'wavy' ? '1px' : '1.2px';
+        quoteText.style.textUnderlineOffset = '3px';
+      }
 
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
@@ -3671,24 +4130,26 @@
 
       const swatches = document.createElement('div');
       swatches.className = 'hs-mini-swatches';
-      LIGHT_COLORS.forEach((lc, idx) => {
-        const dc = DARK_COLORS[idx];
-        const dot = document.createElement('button');
-        dot.className = 'hs-mini-dot' + (item.lightColor === lc ? ' hs-selected' : '');
-        dot.style.background = isDark ? dc : lc;
-        dot.title = t('changeColorTip');
-        dot.addEventListener('click', () => {
-          const target = findHighlightRecord(item.id);
-          if (!target) return;
-          target.lightColor = lc;
-          target.darkColor = dc;
-          target.updatedAt = Date.now();
-          updateGroupVisuals(item.id, { lightColor: lc, darkColor: dc });
-          persistData();
-          refreshSidebarUI();
+      if (!isLineMark) {
+        LIGHT_COLORS.forEach((lc, idx) => {
+          const dc = DARK_COLORS[idx];
+          const dot = document.createElement('button');
+          dot.className = 'hs-mini-dot' + (item.lightColor === lc ? ' hs-selected' : '');
+          dot.style.background = isDark ? dc : lc;
+          dot.title = t('changeColorTip');
+          dot.addEventListener('click', () => {
+            const target = findHighlightRecord(item.id);
+            if (!target) return;
+            target.lightColor = lc;
+            target.darkColor = dc;
+            target.updatedAt = Date.now();
+            updateGroupVisuals(item.id, { lightColor: lc, darkColor: dc });
+            persistData();
+            refreshSidebarUI();
+          });
+          swatches.appendChild(dot);
         });
-        swatches.appendChild(dot);
-      });
+      }
 
       const meta = document.createElement('div');
       meta.className = 'hs-card-meta';
@@ -3974,7 +4435,15 @@
         e.preventDefault();
         lastColorIndex = idx;
         chrome.storage.local.set({ [LAST_COLOR_KEY]: idx }).catch(() => {});
-        highlightSelection(savedSelection, LIGHT_COLORS[idx], DARK_COLORS[idx]);
+        highlightSelection(savedSelection, LIGHT_COLORS[idx], DARK_COLORS[idx], 'highlight');
+        hidePanel();
+        clearSelection();
+      }
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && extToolsConfig.enabled && (e.key === '8' || e.key === '9')) {
+      if (savedSelection && !eventPath(e).some(isEditableTarget)) {
+        e.preventDefault();
+        const mt = e.key === '8' ? 'underline' : 'wavy';
+        highlightSelection(savedSelection, '', '', mt);
         hidePanel();
         clearSelection();
       }
@@ -4148,6 +4617,25 @@
       }
     }
 
+    if (changes[EXT_TOOLS_KEY]) {
+      extToolsConfig = normalizeExtToolsConfig(changes[EXT_TOOLS_KEY].newValue);
+      refreshUnderlineVisualsInDom();
+      if (panelEl && panelEl.isConnected) {
+        renderPanel();
+      }
+
+      if (sidebarHost && sidebarHost.isConnected) {
+        refreshSidebarUI();
+      }
+    }
+
+    if (changes[EXPORT_FILTER_KEY] && !isWritingExportFilter) {
+      exportFilterState = normalizeExportFilter(changes[EXPORT_FILTER_KEY].newValue);
+      if (sidebarHost && sidebarHost.isConnected && sidebarOpen) {
+        refreshSidebarUI();
+      }
+    }
+
     if (changes[LANG_KEY]) {
       currentLang = typeof HyliterI18n !== 'undefined'
         ? HyliterI18n.normalizeLang(changes[LANG_KEY].newValue)
@@ -4193,8 +4681,12 @@
       [LANG_KEY]: 'zh-CN',
       [POPOVER_PIN_KEY]: null,
       [SIDEBAR_THEME_KEY]: null,
+      [EXT_TOOLS_KEY]: DEFAULT_EXT_TOOLS,
+      [EXPORT_FILTER_KEY]: null,
     },
     (res) => {
+      extToolsConfig = normalizeExtToolsConfig(res[EXT_TOOLS_KEY]);
+      exportFilterState = normalizeExportFilter(res[EXPORT_FILTER_KEY]);
       tempOnly = !!res[TEMP_ONLY_KEY];
       if (res[SIDEBAR_THEME_KEY] === 'light' || res[SIDEBAR_THEME_KEY] === 'dark') {
         sidebarThemeOverride = res[SIDEBAR_THEME_KEY];

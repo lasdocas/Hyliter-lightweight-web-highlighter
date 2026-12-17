@@ -184,9 +184,83 @@
   cursor: pointer;
 }
 
-.twh-highlight-mark[data-twh-has-note="1"] {
+.twh-highlight-mark[data-twh-has-note="1"]:not([data-twh-type="underline"]):not([data-twh-type="wavy"]) {
   text-decoration: underline dotted currentColor;
   text-underline-offset: 3px;
+}
+
+.twh-highlight-mark[data-twh-type="underline"][data-twh-has-note="1"][data-twh-last="1"]::after,
+.twh-highlight-mark[data-twh-type="wavy"][data-twh-has-note="1"][data-twh-last="1"]::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 2px;
+  border-radius: 50%;
+  background: #30a46c;
+  vertical-align: super;
+  pointer-events: none;
+}
+
+/* 选区面板：下划直线 / 波浪线扩展按钮 */
+.twh-ext-mark-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+  padding-left: 6px;
+  border-left: 1px solid transparent;
+}
+.twh-theme-light .twh-ext-mark-group {
+  border-left-color: rgba(255, 255, 255, 0.18);
+}
+.twh-theme-dark .twh-ext-mark-group {
+  border-left-color: rgba(0, 0, 0, 0.12);
+}
+
+.twh-line-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  transition: background 0.12s ease, transform 0.1s ease;
+}
+.twh-theme-light .twh-line-btn {
+  color: #f2f2f2;
+}
+.twh-theme-dark .twh-line-btn {
+  color: #2b2b2e;
+}
+.twh-theme-light .twh-line-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  transform: scale(1.08);
+}
+.twh-theme-dark .twh-line-btn:hover {
+  background: rgba(0, 0, 0, 0.08);
+  transform: scale(1.08);
+}
+.twh-line-btn-glyph {
+  display: inline-block;
+  line-height: 1.1;
+  text-underline-offset: 2px;
+}
+
+.twh-note-popover-dot.twh-dot-locked {
+  cursor: default;
+}
+.twh-note-popover-dot.twh-dot-locked:hover {
+  transform: none;
+  box-shadow: none;
 }
 
 /* ============ 悬浮在已高亮文本上方的操作胶囊（笔记 + 取消高亮） ============ */

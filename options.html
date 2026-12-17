@@ -17,6 +17,8 @@
         </div>
       </div>
 
+      <div id="statusBanner" class="status-banner hidden" role="status" aria-live="polite"></div>
+
       <div class="topbar-controls">
         <a
           class="pill-btn"
@@ -52,8 +54,6 @@
   </header>
 
   <main class="page">
-    <div id="statusBanner" class="status-banner hidden" role="status" aria-live="polite"></div>
-
     <div class="layout-grid">
       <!-- 左侧栏：统计概览 + 文档导出路径 + WebDAV（配置与备份恢复合并）+ 本地数据管理 -->
       <div class="col-left">
@@ -69,6 +69,21 @@
           <div class="stat-card">
             <div class="stat-value" id="statNotes">0</div>
             <div class="stat-label" data-i18n="statNotesLabel">笔记批注</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title-accent" data-i18n="extToolsCardTitle">标记扩展工具</h2>
+            <span class="badge" data-i18n="extToolsCardBadge">下划直线 · 下划波浪线</span>
+          </div>
+
+          <div class="form">
+            <label class="checkbox-row" for="extToolsEnabled">
+              <input id="extToolsEnabled" type="checkbox" />
+              <span data-i18n="extToolsEnableLabel">开启下划直线与下划波浪线标记</span>
+            </label>
+            <p class="hint" style="margin-top: -6px;" data-i18n="extToolsEnableHint">开启后，选中文本弹出的气泡会新增下划直线（快捷键 8）与下划波浪线（快捷键 9）按钮，并自动适配浅色/深色网页显示黑色或白色线条。</p>
           </div>
         </section>
 
@@ -312,7 +327,7 @@
   </main>
 
   <footer class="footer">
-    <span data-i18n="footerCredit">v2.3.2 | Crafted with love by lasdocas | 2026</span>
+    <span data-i18n="footerCredit">v2.4 | Crafted with love by lasdocas | 2026</span>
     <a
       class="footer-link"
       href="https://github.com/lasdocas"

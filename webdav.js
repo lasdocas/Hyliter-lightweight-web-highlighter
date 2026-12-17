@@ -273,9 +273,13 @@
         }
       });
 
-      const highlights = [...hlMap.values()].sort(
-        (a, b) => (a.createdAt || 0) - (b.createdAt || 0)
-      );
+      const highlights = [...hlMap.values()].sort((a, b) => {
+        const hasA = typeof a.order === 'number' && Number.isFinite(a.order);
+        const hasB = typeof b.order === 'number' && Number.isFinite(b.order);
+        if (hasA && hasB && a.order !== b.order) return a.order - b.order;
+        if (hasA !== hasB) return hasA ? -1 : 1;
+        return (a.createdAt || 0) - (b.createdAt || 0);
+      });
 
       const localUpdated = localPage.updatedAt || 0;
       const remoteUpdated = remotePage.updatedAt || 0;

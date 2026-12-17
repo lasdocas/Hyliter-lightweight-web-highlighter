@@ -7,6 +7,10 @@
   const EXPORT_CONFIG_KEY = HyliterAI.EXPORT_CONFIG_KEY;
   const LANG_KEY = HyliterI18n.LANG_KEY;
   const OPTIONS_THEME_KEY = 'hyliterOptionsTheme';
+  const EXT_TOOLS_KEY = 'hyliterExtToolsConfig';
+  const DEFAULT_EXT_TOOLS = {
+    enabled: false,
+  };
 
   const $ = (id) => document.getElementById(id);
 
@@ -40,6 +44,7 @@
     exportSubdir: $('exportSubdir'),
     exportSaveAs: $('exportSaveAs'),
     saveExportPathBtn: $('saveExportPathBtn'),
+    extToolsEnabled: $('extToolsEnabled'),
     webdavForm: $('webdavForm'),
     davUrl: $('davUrl'),
     davUser: $('davUser'),
@@ -63,6 +68,7 @@
   let cachedConfig = {};
   let cachedAiConfig = HyliterAI.createDefaultAiConfig();
   let cachedExportConfig = HyliterAI.createDefaultExportConfig();
+  let cachedExtToolsConfig = { ...DEFAULT_EXT_TOOLS };
   let bannerTimer = null;
 
   function t(key, params) {
@@ -107,6 +113,7 @@
   function showStatus(message, type = 'success') {
     clearTimeout(bannerTimer);
     els.statusBanner.textContent = message;
+    els.statusBanner.title = message;
     els.statusBanner.className = `status-banner ${type}`;
     bannerTimer = setTimeout(() => {
       els.statusBanner.classList.add('hidden');
@@ -357,12 +364,34 @@
     return { providerKey, config, full: nextAi };
   }
 
+  function normalizeExtToolsConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      enabled: !!src.enabled,
+    };
+  }
+
+  function renderExtToolsUI() {
+    if (!els.extToolsEnabled) return;
+    els.extToolsEnabled.checked = !!cachedExtToolsConfig.enabled;
+  }
+
+  async function persistExtToolsConfig(showToast = true) {
+    const next = normalizeExtToolsConfig(cachedExtToolsConfig);
+    cachedExtToolsConfig = next;
+    await chrome.storage.local.set({ [EXT_TOOLS_KEY]: next });
+    if (showToast) {
+      showStatus(t('extToolsSaved'), 'success');
+    }
+  }
+
   async function loadConfig() {
     const res = await chrome.storage.local.get({
       [LANG_KEY]: HyliterI18n.DEFAULT_LANG,
       [OPTIONS_THEME_KEY]: 'dark',
       [AI_CONFIG_KEY]: HyliterAI.createDefaultAiConfig(),
       [EXPORT_CONFIG_KEY]: HyliterAI.createDefaultExportConfig(),
+      [EXT_TOOLS_KEY]: DEFAULT_EXT_TOOLS,
       [WEBDAV_KEY]: {
         url: '',
         username: '',
@@ -387,6 +416,9 @@
     };
     els.exportSubdir.value = cachedExportConfig.subdir;
     els.exportSaveAs.checked = cachedExportConfig.saveAs;
+
+    cachedExtToolsConfig = normalizeExtToolsConfig(res[EXT_TOOLS_KEY]);
+    renderExtToolsUI();
 
     const cfg = res[WEBDAV_KEY];
     cachedConfig = cfg;
@@ -554,6 +586,14 @@
       setBusy(false);
     }
   });
+
+  if (els.extToolsEnabled) {
+    els.extToolsEnabled.addEventListener('change', async () => {
+      cachedExtToolsConfig = { enabled: !!els.extToolsEnabled.checked };
+      renderExtToolsUI();
+      await persistExtToolsConfig(true);
+    });
+  }
 
   els.exportPathForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -766,6 +806,10 @@
     }
     if (changes[OPTIONS_THEME_KEY]) {
       applyTheme(changes[OPTIONS_THEME_KEY].newValue);
+    }
+    if (changes[EXT_TOOLS_KEY]) {
+      cachedExtToolsConfig = normalizeExtToolsConfig(changes[EXT_TOOLS_KEY].newValue);
+      renderExtToolsUI();
     }
   });
 
